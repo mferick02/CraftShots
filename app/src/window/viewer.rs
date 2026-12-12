@@ -3,15 +3,15 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use craftshots_core::Screenshot;
 use craftshots_players::album::Area;
 use craftshots_players::registry::Mark;
 use eframe::egui;
 use egui::{
-    Align, Align2, Color32, CornerRadius, CursorIcon, Event, FontId, Key, Layout, Modifiers, Rect, RichText, Role,
-    Sense, Stroke, StrokeKind, TextWrapMode, Theme, Ui, UiBuilder, Vec2, ViewportCommand, WidgetInfo, pos2, vec2,
+    Align, Align2, Color32, CornerRadius, CursorIcon, Event, FontId, Key, Layout, Mesh, Modifiers, Painter, Rect,
+    RichText, Role, Sense, Shape, Stroke, TextWrapMode, Theme, Ui, UiBuilder, Vec2, ViewportCommand, WidgetInfo,
+    pos2, vec2,
 };
 
 use crate::common::{file_size, number};
@@ -23,8 +23,13 @@ const BAR_HEIGHT: f32 = 56.0;
 const MAX_SCALE: f32 = 8.0;
 /// In fullscreen, the controls hide after this long without moving the mouse.
 const HIDE_AFTER: f32 = 2.5;
-/// Seconds the frames around the names take to glow and fade again: slow, so as not to distract.
-const BREATH: f64 = 3.2;
+/// Seconds from one glint over the names that were read to the next.
+const GLINT_EVERY: f64 = 3.6;
+/// Seconds a glint takes to cross a name.
+const GLINT_CROSSING: f64 = 0.9;
+/// The names at the right edge get theirs this much later than those at the left one, as if a
+/// single light swept the screenshot.
+const GLINT_LAG: f64 = 0.5;
 /// Whether the names that were read are framed. It is kept from one screenshot to the next.
 static MARKS_SHOWN: AtomicBool = AtomicBool::new(true);
 
@@ -222,16 +227,14 @@ impl Viewer {
         rect
     }
 
-    /// A soft frame around every name that was read, to show why the screenshot counts as
-    /// someone's. They glow and fade very slowly; the one under the pointer, or whose player is
-    /// pointed at below, stands out.
+    /// A faint white box over every name that was read, to show why the screenshot counts as
+    /// someone's. Now and then a glint crosses them from left to right; the one under the pointer,
+    /// or whose player is pointed at below, stands out.
     fn marks(&self, ui: &mut Ui, area: Rect, image_at: Rect, image: &FullImage, marks: &[Mark]) {
-        if marks.is_empty() {
-            return;
-        }
-        let time = ui.input(|i| i.time);
-        let breath = (0.5 - 0.5 * (time * std::f64::consts::TAU / BREATH).cos()) as f32;
+        // Nothing moves while the window is not the one in use: it costs nothing in the background.
+        let (time, in_use) = ui.input(|i| (i.time, i.focused));
         let painter = ui.painter_at(area);
+        let mut next_glint = f64::INFINITY;
         for (i, mark) in marks.iter().enumerate() {
             let rect = framed(image_at, image.original, &mark.area);
             if !rect.intersects(area) {
@@ -241,20 +244,24 @@ impl Viewer {
             let response = ui.interact(rect, ui.scope_id().with(("mark", i)), Sense::hover());
             response.widget_info(|| WidgetInfo::labeled(Role::Image, true, format!("{} was read here", mark.player)));
             let stands_out = response.hovered() || self.pointed.as_deref() == Some(mark.player.as_str());
-            let glow = if stands_out { 1.0 } else { 0.3 + 0.3 * breath };
-            let rect = rect.expand(if stands_out { 1.0 } else { breath });
-            let radius = CornerRadius::same(5);
-            let white = |alpha: f32| Color32::from_white_alpha(alpha as u8);
-            painter.rect_filled(rect, radius, white(8.0 + 18.0 * glow));
-            // A dark line under the light one: it shows over the sky as well as over a cave.
-            let shadow = Color32::from_black_alpha((70.0 * glow) as u8);
-            painter.rect_stroke(rect, radius, Stroke::new(3.0, shadow), StrokeKind::Middle);
-            painter.rect_stroke(rect, radius, Stroke::new(1.5, white(230.0 * glow)), StrokeKind::Middle);
+            // No line around it: only a veil of white, thicker for the one that stands out.
+            let veil = Color32::from_white_alpha(if stands_out { 96 } else { 44 });
+            painter.rect_filled(rect, MARK_RADIUS, veil);
+            if in_use {
+                let along = (mark.area.x / image.original[0].max(1) as f32).clamp(0.0, 1.0);
+                match glint_at(time, along) {
+                    Ok(across) => {
+                        glint(&painter, rect, across);
+                        next_glint = 0.0;
+                    }
+                    Err(wait) => next_glint = next_glint.min(wait),
+                }
+            }
             response.on_hover_text(format!("{}: their name was read here", mark.player));
         }
-        // Nothing moves while the window is not the one in use: it costs nothing in the background.
-        if ui.input(|i| i.focused) {
-            ui.ctx().request_repaint_after(Duration::from_millis(50));
+        // It is only drawn again while a glint is crossing, and then when the next one is due.
+        if next_glint.is_finite() {
+            ui.ctx().request_repaint_after_secs(next_glint.max(1.0 / 60.0) as f32);
         }
     }
 
@@ -387,6 +394,39 @@ fn fitted(area: Rect, image: &FullImage) -> Vec2 {
     size * (area.width() / size.x).min(area.height() / size.y)
 }
 
+const MARK_RADIUS: CornerRadius = CornerRadius::same(4);
+
+/// How far across the box of a name its glint is, from 0 to 1, or the seconds left until the next
+/// one starts. `along` is how far right the name is in the screenshot, from 0 to 1.
+fn glint_at(time: f64, along: f32) -> Result<f32, f64> {
+    let since = (time - GLINT_LAG * along as f64).rem_euclid(GLINT_EVERY);
+    if since < GLINT_CROSSING { Ok((since / GLINT_CROSSING) as f32) } else { Err(GLINT_EVERY - since) }
+}
+
+/// A band of light leaning to the right, `across` of its way over the box: it comes in from the
+/// left and leaves on the right, fading towards both of its sides.
+fn glint(painter: &Painter, rect: Rect, across: f32) {
+    /// How white its middle is, out of 255.
+    const BRIGHTEST: u8 = 96;
+    // It gathers speed and slows down again, so that it neither bursts in nor stops dead.
+    let eased = across * across * (3.0 - 2.0 * across);
+    let (half, lean) = ((rect.height() * 0.8).max(10.0), rect.height() * 0.45);
+    let x = egui::lerp((rect.left() - half - lean)..=(rect.right() + half), eased);
+    let mut mesh = Mesh::default();
+    for (side, alpha) in [(-half, 0), (0.0, BRIGHTEST), (half, 0)] {
+        let color = Color32::from_white_alpha(alpha);
+        mesh.colored_vertex(pos2(x + side + lean, rect.top()), color);
+        mesh.colored_vertex(pos2(x + side, rect.bottom()), color);
+    }
+    for first in [0, 2] {
+        mesh.add_triangle(first, first + 1, first + 2);
+        mesh.add_triangle(first + 1, first + 2, first + 3);
+    }
+    // The corners of the box are round and the band is not cut to them: it is too faint there,
+    // and they are too small, for it to show.
+    painter.with_clip_rect(rect).add(Shape::mesh(mesh));
+}
+
 /// Where on the screen the frame around a text of the image goes: a little apart from the letters,
 /// more so the larger they are.
 fn framed(image_at: Rect, original: [u32; 2], area: &Area) -> Rect {
@@ -483,5 +523,18 @@ mod tests {
         let closer = Rect::from_min_size(pos2(-500.0, -300.0), vec2(3840.0, 2160.0));
         let frame = framed(closer, [1920, 1080], &area);
         assert_eq!((frame.min, frame.size()), (pos2(-111.0, 489.0), vec2(262.0, 86.0)));
+    }
+
+    #[test]
+    fn a_glint_crosses_each_name_now_and_then() {
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        let across = |time: f64, along: f32| glint_at(time, along).map(f64::from);
+        assert!(matches!(across(0.0, 0.0), Ok(a) if close(a, 0.0)));
+        assert!(matches!(across(0.45, 0.0), Ok(a) if close(a, 0.5)), "half way across");
+        assert!(matches!(across(1.0, 0.0), Err(wait) if close(wait, 2.6)), "then it rests until the next");
+        assert!(matches!(across(GLINT_EVERY + 0.45, 0.0), Ok(a) if close(a, 0.5)), "and it comes again");
+        // Further right it comes later.
+        assert!(matches!(across(0.25, 1.0), Err(wait) if close(wait, 0.25)));
+        assert!(matches!(across(0.95, 1.0), Ok(a) if close(a, 0.5)));
     }
 }

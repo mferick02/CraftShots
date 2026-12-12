@@ -36,7 +36,7 @@ In the viewer:
 | Delete | Del or the **Delete** button |
 | Undo a deletion | Ctrl+Z or **Undo** in the note |
 | Copy the image | Ctrl+C |
-| Show or hide the frames around the names | the eye button |
+| Show or hide the boxes over the names | the eye button |
 | Fullscreen | F11 |
 | Back to the gallery | Esc |
 
@@ -56,10 +56,10 @@ font and not with packs that change it. A name partly covered by something is
 joined to whoever was around at that time.
 
 Each name is kept with the place where it was read and how large it is. In the
-viewer, a thin frame around every one of them shows what made the screenshot
-count as someone's; the frames glow and fade very slowly so as not to get in the
-way, and the eye button in the bar hides them. Pointing at a frame says whose
-name it is, and pointing at a name over the bottom edge lights up its frame.
+viewer, a faint white box over every one of them shows what made the screenshot
+count as someone's; every few seconds a glint crosses them from left to right,
+and the eye button in the bar hides them. Pointing at a box says whose name it
+is, and pointing at a name over the bottom edge lights up its box.
 
 If something is wrong: **Hide player** takes off the list a name that was not a
 player (a sign, a pet), and in the viewer, opened from a player, **… isn't
