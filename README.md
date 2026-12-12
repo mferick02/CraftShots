@@ -1,151 +1,141 @@
 # CraftShots
 
-Junta en una sola carpeta las capturas de pantalla de todas tus instancias de
-Minecraft, sin mods y sin tener que decirle dónde está cada instancia, y te las
-enseña en una galería.
+Gathers the screenshots of all your Minecraft instances in a single folder,
+without mods and without having to tell it where each instance is, and shows
+them to you in a gallery.
 
-## Cómo se usa
+## How to use it
 
-1. Abre `dist\CraftShots.exe` (es un solo archivo; puedes moverlo a donde quieras).
-2. La primera vez muestra las instancias que encontró y te pregunta en qué
-   carpeta juntar las capturas. Pulsa **Juntar capturas**.
-3. Listo. Queda un icono en la bandeja del sistema (junto al reloj) y cada
-   captura nueva aparece en esa carpeta al cabo de un segundo.
+1. Open `CraftShots.exe` (it is a single file; put it wherever you like).
+2. The first time it shows the instances it found and asks you which folder to
+   gather the screenshots in. Press **Gather screenshots**.
+3. Done. An icon stays in the system tray (next to the clock) and every new
+   screenshot shows up in that folder about a second later.
 
-Clic en el icono: abre la ventana. Clic derecho: abrir la carpeta de capturas o salir.
+Click the icon to open the window. Right-click it to open the screenshots folder or quit.
 
-## La ventana
+## The window
 
-Se abre maximizada; con F11 pasa a pantalla completa. Tiene cinco pestañas:
+It opens maximized; F11 switches to fullscreen. It has five tabs:
 
-- **Galería**: todas las capturas de la carpeta común, por meses y de la más
-  nueva a la más antigua. Un clic abre el visor.
-- **Jugadores**: en qué capturas sale cada persona (ver más abajo).
-- **Instancias**: las que encontró, agrupadas por launcher, con un interruptor
-  para dejar de juntar las de alguna.
-- **Importar**: para capturas que guardabas a mano en otra carpeta.
-- **Ajustes**: carpeta de capturas, inicio con Windows y cómo se guardan.
+- **Gallery**: every screenshot in the library folder, by month and newest
+  first. One click opens the viewer.
+- **Players**: which screenshots each person is in (see below).
+- **Instances**: the ones it found, grouped by launcher, with a switch to stop
+  collecting from any of them.
+- **Import**: for screenshots you kept by hand in another folder.
+- **Settings**: screenshots folder, starting with Windows and how they are saved.
 
-En el visor:
+In the viewer:
 
-| Acción | Cómo |
+| Action | How |
 | --- | --- |
-| Pasar de captura | ← y →, o las flechas de los lados |
-| Acercar y alejar | rueda del ratón o los botones; doble clic para verla a tamaño real |
-| Mover la imagen | arrastrar, cuando está acercada |
-| Eliminar | Supr o el botón **Eliminar** |
-| Deshacer lo eliminado | Ctrl+Z o **Deshacer** en el aviso |
-| Copiar la imagen | Ctrl+C |
-| Pantalla completa | F11 |
-| Volver a la galería | Esc |
+| Go to another screenshot | ← and →, or the arrows on the sides |
+| Zoom in and out | mouse wheel or the buttons; double-click to see it at its real size |
+| Move the image | drag it, when zoomed in |
+| Delete | Del or the **Delete** button |
+| Undo a deletion | Ctrl+Z or **Undo** in the note |
+| Copy the image | Ctrl+C |
+| Fullscreen | F11 |
+| Back to the gallery | Esc |
 
-Eliminar manda la captura a la papelera de Windows. Solo quita la copia de la
-carpeta común: la original de la instancia se queda donde estaba, salvo que
-uses «Mover en vez de copiar», porque entonces no hay otra.
+Deleting sends the screenshot to the Windows recycle bin. It only removes the
+copy in the library folder: the original stays in its instance, unless you use
+“Move instead of copy”, because then there is no other one.
 
-## Jugadores
+## Players
 
-Añade a alguien por su nombre de Minecraft y la app busca en qué capturas sale:
+Add someone by their Minecraft name and the app finds which screenshots they are in:
 
-1. **Por el nombre sobre la cabeza.** Lo lee con la letra del propio juego, así
-   que funciona con la letra normal de Minecraft, no con paquetes que la cambien.
-2. **Por la skin.** Debajo de ese nombre mira la cara y la busca entre las skins
-   que el juego ya guardó en tu equipo. Si es una que esa persona no tenía,
-   pregunta «¿Esta skin también es de…?». Con un **Sí** se junta a las demás:
-   cada persona puede tener todas las skins que haya usado.
-3. **Por la cara, sin nombre.** Con las skins confirmadas busca también en las
-   capturas donde no se lee el nombre, y pregunta antes de añadirlas.
+1. **By the name above their head.** It reads it with the game's own font, so it
+   works with Minecraft's normal font and not with packs that change it.
+2. **By their skin.** Below that name it looks at the face and searches for it
+   among the skins the game already stored on your computer. If it is one that
+   person did not have, it asks “Is this skin also …'s?”. A **Yes** joins it to
+   the others: each person can have every skin they have ever worn.
+3. **By their face, without a name.** With the confirmed skins it also searches
+   the screenshots where the name cannot be read, and asks before adding them.
 
-Para no depender de lo que deduzca, en la página de cada jugador está **Añadir
-skin…**: eliges el PNG de la skin (64×64) y se usa tal cual. Hace falta para las
-skins que el juego ya no guarda.
+To not depend on what it works out, the page of each player has **Add skin…**:
+choose the PNG of the skin (64×64) and it is used as is. It is needed for skins
+the game no longer keeps.
 
-En el visor, abierto desde un jugador, **No sale…** quita esa captura de las suyas.
+In the viewer, opened from a player, **… isn't here** takes that screenshot out
+of theirs.
 
-Límites: con casco o de espaldas no se reconoce la skin (el nombre sí), y una
-skin con la cara casi lisa no se propone nunca, porque se parece a cualquiera.
-Un nombre corto se puede confundir a veces con otro texto de la pantalla (la de
-F3, una lista borrosa): para eso está **No sale…**.
-La primera vez tarda un buen rato con muchas capturas; va en segundo plano, a
-baja prioridad y solo con la ventana abierta, y sigue donde se quedó. Ninguna
-captura sale de tu equipo.
+Limits: with a helmet or from behind the skin is not recognized (the name is),
+and a skin with an almost plain face is never proposed, because it looks like
+any other. The first time it takes a good while with many screenshots; it runs
+in the background, with low priority and only while the window is open, and it
+carries on where it left off. No screenshot leaves your computer.
 
-## Cómo encuentra las instancias
+## How it finds the instances
 
-- **Launchers conocidos**: carpeta global `.minecraft` (y los perfiles con
-  carpeta propia), Prism Launcher, MultiMC, PolyMC, Modrinth App, CurseForge,
-  Lunar Client, ATLauncher, GDLauncher, Technic, FTB App y Minecraft Bedrock.
-  Las instancias nuevas aparecen solas.
-- **Juego en marcha**: cada pocos segundos mira si hay un Minecraft Java abierto
-  y de dónde saca su carpeta (`--gameDir`, la carpeta `natives` o el directorio
-  de trabajo). Así detecta instancias de launchers que no conoce o que están en
-  otro disco: basta con abrir el juego una vez con la app en marcha.
-- **A mano**: **Añadir a mano…**, en Instancias, para lo que no caiga en los dos casos anteriores.
+- **Known launchers**: the global `.minecraft` folder (and the profiles with a
+  folder of their own), Prism Launcher, MultiMC, PolyMC, Modrinth App,
+  CurseForge, Lunar Client, ATLauncher, GDLauncher, Technic, FTB App and
+  Minecraft Bedrock. New instances show up on their own.
+- **Running game**: every few seconds it checks whether a Minecraft Java is open
+  and works out its folder (`--gameDir`, the `natives` folder or the working
+  directory). That way it detects instances of launchers it does not know or
+  that are on another drive: just open the game once with the app running.
+- **By hand**: **Add by hand…**, in Instances, for whatever the two above miss.
 
-## Capturas que guardabas a mano en otra carpeta
+## Screenshots you kept by hand in another folder
 
-Si antes ibas copiando capturas a una carpeta tuya, la pestaña **Importar** las
-pasa a la carpeta común de una vez:
+If you used to copy screenshots to a folder of your own, the **Import** tab
+brings them into the library folder in one go:
 
-1. Eliges la carpeta (cuenta también sus subcarpetas).
-2. La app la revisa sin copiar nada y te dice cuántas capturas son nuevas y
-   cuántas ya tienes. Compara el contenido de las imágenes, así que reconoce
-   una captura repetida aunque le hayas cambiado el nombre.
-3. Al confirmar, copia solo las que faltan.
+1. You choose the folder (its subfolders count too).
+2. The app checks it without copying anything and tells you how many
+   screenshots are new and how many you already have. It compares the content of
+   the images, so it recognizes a repeated screenshot even if you renamed it.
+3. When you confirm, it copies only the missing ones.
 
-Tu carpeta no se toca: cuando termina, todo lo que había en ella está en la
-carpeta común y puedes borrarla tú. Si una captura nueva se llama igual que
-otra distinta que ya estaba, se guarda con el nombre de tu carpeta añadido.
+Your folder is left alone: when it finishes, everything in it is in the library
+folder and you can delete it yourself. If a new screenshot has the same name as
+a different one that was already there, the name of your folder is added to it.
 
-## Qué hace con los archivos
+## What it does with the files
 
-- **Copia** las capturas; los originales se quedan en su instancia. En el mismo
-  disco usa enlaces duros, que no ocupan espacio extra. Si la carpeta común está
-  en OneDrive hace copias reales (y OneDrive las subirá a la nube).
-- Conserva el nombre de Minecraft (`2026-12-09_14.32.05.png`). Si dos instancias
-  tienen una captura con el mismo nombre, a la segunda le añade el nombre de la
-  instancia. Las de Bedrock reciben la fecha como nombre.
-- Recuerda lo que ya juntó: si borras una captura, desde el visor o desde la
-  carpeta, no vuelve a copiarse.
-- Opciones: mover en vez de copiar, añadir siempre el nombre de la instancia,
-  iniciar con Windows.
+- It **copies** the screenshots; the originals stay in their instance. On the
+  same drive it uses hard links, which take no extra space. If the library
+  folder is in OneDrive it makes real copies (and OneDrive will upload them).
+- It keeps Minecraft's name (`2026-12-09_14.32.05.png`). If two instances have a
+  screenshot with the same name, the second one gets the name of its instance
+  added. Bedrock screenshots are named by their date.
+- It remembers what it already collected: if you delete a screenshot, from the
+  viewer or from the folder, it is not copied again.
+- Options: move instead of copy, always add the name of the instance, start with
+  Windows.
 
-La configuración, el registro de lo juntado, los jugadores (`jugadores.json` y
-la carpeta `skins`) y una bitácora (`actividad.log`) están en
-`%APPDATA%\CraftShots`. `skins-vistas.bin` es un resumen que se rehace solo. Para desinstalar: desmarca «Iniciar con
-Windows», sal desde la bandeja y borra el `.exe` y esa carpeta.
+Everything it keeps is in `%APPDATA%\CraftShots`: the settings
+(`settings.json`), the list of collected files (`imported.json`), the players
+(`players.json` and the `skins` folder) and a log (`activity.log`).
+`seen-skins.bin` is a digest that is rebuilt on its own. To uninstall: turn off
+“Start with Windows”, quit from the tray and delete the `.exe` and that folder.
 
-## Si usabas Capturas MC
+## Code
 
-CraftShots es el nuevo nombre de Capturas MC. Cierra la versión anterior desde
-su icono de la bandeja y abre `CraftShots.exe`: la primera vez copia tu
-configuración y el registro de lo ya juntado desde `%APPDATA%\CapturasMC`, así
-que sigue con la misma carpeta y no repite capturas. Si tenías activado el
-inicio con Windows, pasa a abrir la versión nueva. Después puedes borrar
-`CapturasMC.exe` y su carpeta de `%APPDATA%`.
-
-## Código
-
-- `nucleo/`: toda la lógica, sin interfaz (descubrir carpetas, vigilar, copiar).
-- `jugadores/`: reconocer nombres y skins en las capturas. No usa nada de Windows.
-- `app/`: el programa. Un proceso de fondo con el icono de la bandeja y, solo
-  mientras está abierta, la ventana (egui, en `app/src/ventana/`) como proceso
-  aparte.
+- `core/`: all the logic, without an interface (finding folders, watching, copying).
+- `players/`: recognizing names and skins in the screenshots. Uses nothing from Windows.
+- `app/`: the program. A background process with the tray icon and, only while it
+  is open, the window (egui, in `app/src/window/`) as a separate process.
 
 ```powershell
 cargo test --workspace
 cargo build --release -p craftshots
-powershell -File herramientas\prueba-e2e.ps1 -Exe target\release\craftshots.exe
+powershell -File tools\e2e-test.ps1 -Exe target\release\craftshots.exe
 ```
 
-La última línea es una prueba de punta a punta con launchers de mentira en una
-carpeta temporal; no toca tus instancias, tu configuración ni tu inicio con
-Windows. Con un Minecraft abierto no empieza. Si tienes CraftShots abierto, se salta la parte que simula un juego
-en marcha, porque la app de verdad también lo detectaría.
+The last line is an end-to-end test with made-up launchers in a temporary
+folder; it does not touch your instances, your settings or your Windows startup.
+It refuses to start with a Minecraft open. If CraftShots is open, it skips the
+part that imitates a running game, because the real app would detect it too.
 
-Dos modos de solo lectura, que no copian nada: `craftshots.exe --diagnostico`
-escribe qué carpetas ve en este equipo, y `craftshots.exe --revisar <carpeta>`
-cuántas capturas de esa carpeta faltan en la carpeta común.
+Two read-only modes, which copy nothing: `craftshots.exe --diagnose` writes which
+folders it sees on this computer, and `craftshots.exe --check <folder>` how many
+screenshots of that folder are missing from the library folder.
 
-Compila con Rust `windows-gnu` (sin Visual Studio). Para incrustar el icono
-hace falta `windres` en el `PATH` (viene con MinGW o Strawberry Perl).
+It builds with Rust `windows-gnu` (no Visual Studio needed). Embedding the icon
+needs `windres` in the `PATH` (it comes with MinGW or Strawberry Perl).

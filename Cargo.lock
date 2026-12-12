@@ -698,7 +698,7 @@ name = "craftshots"
 version = "0.1.0"
 dependencies = [
  "craftshots-core",
- "craftshots-jugadores",
+ "craftshots-players",
  "eframe",
  "embed-resource",
  "image",
@@ -727,7 +727,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "craftshots-jugadores"
+name = "craftshots-players"
 version = "0.1.0"
 dependencies = [
  "craftshots-core",

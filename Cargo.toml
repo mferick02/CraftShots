@@ -1,9 +1,9 @@
 [workspace]
-members = ["nucleo", "jugadores", "app"]
+members = ["core", "players", "app"]
 resolver = "3"
 
-# Reconocer jugadores es todo cálculo: sin optimizar, las pruebas no acabarían nunca.
-[profile.dev.package.craftshots-jugadores]
+# Recognizing players is pure number crunching: without optimization the tests would take forever.
+[profile.dev.package.craftshots-players]
 opt-level = 3
 
 [profile.dev.package."*"]

@@ -1,109 +1,108 @@
-//! CraftShots: junta en una sola carpeta las capturas de todas tus
-//! instancias de Minecraft.
+//! CraftShots: gathers the screenshots of all your Minecraft instances in a single folder.
 //!
-//! El mismo programa tiene tres modos:
+//! The same program has several modes:
 //!
-//! - sin argumentos (o `--oculto`): proceso de fondo con icono en la bandeja;
-//! - `--ventana`: la ventana, que el proceso de fondo abre cuando hace falta;
-//! - `--diagnostico [archivo]`: escribe qué carpetas encuentra y termina;
-//! - `--revisar <carpeta>`: escribe cuántas capturas de esa carpeta faltan
-//!   en la carpeta común, sin copiar nada.
+//! - no arguments (or `--hidden`): background process with a tray icon;
+//! - `--window`: the window, which the background process opens when needed;
+//! - `--diagnose [file]`: writes which folders it finds and exits;
+//! - `--check <folder>`: writes how many screenshots of that folder are missing from the library
+//!   folder, without copying anything.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod autoinicio;
-mod comun;
-mod fondo;
-mod protocolo;
-mod unica;
-mod ventana;
+mod autostart;
+mod background;
+mod common;
+mod protocol;
+mod single_instance;
+mod window;
 
 use std::path::Path;
 use std::time::Duration;
 
-use craftshots_core::Entorno;
-use craftshots_core::motor::listar_imagenes;
-use craftshots_core::procesos::Detector;
+use craftshots_core::Environment;
+use craftshots_core::engine::list_images;
+use craftshots_core::processes::Detector;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let tiene = |nombre: &str| args.iter().any(|a| a == nombre);
-    let valor = |nombre: &str| {
-        args.iter().position(|a| a == nombre).and_then(|i| args.get(i + 1)).filter(|v| !v.starts_with("--")).cloned()
+    let has = |name: &str| args.iter().any(|a| a == name);
+    let value = |name: &str| {
+        args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).filter(|v| !v.starts_with("--")).cloned()
     };
 
-    if tiene("--diagnostico") {
-        diagnostico(valor("--diagnostico"));
-    } else if tiene("--revisar") {
-        revisar(valor("--revisar"));
-    } else if tiene("--ventana") {
-        ventana::ejecutar(ventana::Prueba {
-            estado: valor("--estado"),
-            captura: valor("--captura"),
-            tema: valor("--tema"),
-            pestana: valor("--pestana"),
-            visor: valor("--visor"),
-            album: valor("--album"),
-            jugador: valor("--jugador"),
+    if has("--diagnose") {
+        diagnose(value("--diagnose"));
+    } else if has("--check") {
+        check(value("--check"));
+    } else if has("--window") {
+        window::run(window::TestOptions {
+            state: value("--state"),
+            screenshot: value("--screenshot"),
+            theme: value("--theme"),
+            tab: value("--tab"),
+            viewer: value("--viewer"),
+            album: value("--album"),
+            player: value("--player"),
         });
     } else {
-        fondo::ejecutar(tiene("--oculto"));
+        background::run(has("--hidden"));
     }
 }
 
-/// Compara una carpeta de capturas guardadas a mano con la carpeta común y
-/// escribe cuántas faltan. No copia ni cambia nada.
-fn revisar(carpeta: Option<String>) {
-    let env = Entorno::del_sistema();
-    let config = craftshots_core::Config::cargar(&env.dir_config().join(craftshots_core::motor::ARCHIVO_CONFIG));
-    let (Some(carpeta), Some(destino)) = (carpeta, config.destino) else {
-        eprintln!("Uso: craftshots --revisar <carpeta>  (con la carpeta común ya elegida en la app)");
+/// Compares a folder of hand-saved screenshots with the library folder and writes how many are
+/// missing. Copies and changes nothing.
+fn check(folder: Option<String>) {
+    let env = Environment::from_system();
+    let config = craftshots_core::Config::load(&env.config_dir().join(craftshots_core::engine::CONFIG_FILE));
+    let (Some(folder), Some(destination)) = (folder, config.destination) else {
+        eprintln!("Usage: craftshots --check <folder>  (with the library folder already chosen in the app)");
         return;
     };
-    match craftshots_core::Traida::nueva(Path::new(&carpeta), &destino) {
-        Ok(mut traida) => {
-            // Sin confirmar, la traída se detiene al acabar la revisión.
-            while traida.avanzar(Duration::from_millis(200)) {}
-            println!("{}", serde_json::to_string_pretty(&traida.estado()).unwrap_or_default());
+    match craftshots_core::ImportJob::new(Path::new(&folder), &destination) {
+        Ok(mut import_job) => {
+            // Without a confirmation, the import stops once the check is done.
+            while import_job.advance(Duration::from_millis(200)) {}
+            println!("{}", serde_json::to_string_pretty(&import_job.state()).unwrap_or_default());
         }
         Err(e) => eprintln!("{e}"),
     }
 }
 
-/// Escribe en JSON lo que la app ve en este equipo, sin copiar ni cambiar nada.
-fn diagnostico(archivo: Option<String>) {
-    let env = Entorno::del_sistema();
-    let fuentes = craftshots_core::fuentes::descubrir(&env);
+/// Writes as JSON what the app sees on this computer, without copying or changing anything.
+fn diagnose(file: Option<String>) {
+    let env = Environment::from_system();
+    let sources = craftshots_core::sources::discover(&env);
     let mut total = 0;
-    let carpetas: Vec<serde_json::Value> = fuentes
+    let folders: Vec<serde_json::Value> = sources
         .iter()
         .map(|f| {
-            let n = listar_imagenes(&f.carpeta, f.recursiva).len();
+            let n = list_images(&f.folder, f.recursive).len();
             total += n;
             serde_json::json!({
                 "launcher": f.launcher,
-                "instancia": f.nombre,
-                "carpeta": f.carpeta,
-                "existe": f.carpeta.is_dir(),
-                "capturas": n,
+                "instance": f.name,
+                "folder": f.folder,
+                "exists": f.folder.is_dir(),
+                "screenshots": n,
             })
         })
         .collect();
-    let en_marcha = Detector::nuevo().map(|mut d| d.sondear()).unwrap_or_default();
-    let informe = serde_json::json!({
-        "configuracion": env.dir_config(),
-        "destino_sugerido": env.destino_sugerido(),
-        "carpetas": carpetas,
-        "total_capturas": total,
-        "minecraft_en_marcha": en_marcha,
+    let running = Detector::new().map(|mut d| d.poll()).unwrap_or_default();
+    let report = serde_json::json!({
+        "config": env.config_dir(),
+        "suggested_destination": env.suggested_destination(),
+        "folders": folders,
+        "total_screenshots": total,
+        "minecraft_running": running,
     });
-    let texto = serde_json::to_string_pretty(&informe).unwrap_or_default();
-    match archivo {
-        Some(ruta) => {
-            if let Err(e) = std::fs::write(&ruta, texto) {
-                eprintln!("No pude escribir {ruta}: {e}");
+    let text = serde_json::to_string_pretty(&report).unwrap_or_default();
+    match file {
+        Some(path) => {
+            if let Err(e) = std::fs::write(&path, text) {
+                eprintln!("Could not write {path}: {e}");
             }
         }
-        None => println!("{texto}"),
+        None => println!("{text}"),
     }
 }
