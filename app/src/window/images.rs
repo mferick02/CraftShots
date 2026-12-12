@@ -13,7 +13,6 @@ use std::time::SystemTime;
 use craftshots_core::Screenshot;
 use eframe::egui;
 use egui::{ColorImage, TextureFilter, TextureHandle, TextureOptions};
-use image::imageops::FilterType;
 use image::{DynamicImage, ImageReader};
 
 use crate::common::lock;
@@ -22,8 +21,6 @@ use crate::common::lock;
 const THUMBNAIL: (u32, u32) = (480, 270);
 /// Thumbnails that are kept even when no longer visible (about 500 KB each).
 const THUMBNAILS_KEPT: usize = 200;
-/// Size of a crop, in pixels.
-const CROP: u32 = 240;
 /// Longest side of an image on the graphics card.
 const MAX_SIDE: u32 = 8192;
 
@@ -33,8 +30,6 @@ type FileKey = (PathBuf, Option<SystemTime>);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Quality {
     Thumbnail,
-    /// A square of the screenshot: left, top and side, in pixels.
-    Crop([i32; 3]),
     FullImage,
 }
 
@@ -84,7 +79,6 @@ struct Cached<T> {
 pub struct Images {
     queue: Arc<(Mutex<Queue>, Condvar)>,
     arrivals: Receiver<Arrival>,
-    /// Thumbnails and crops.
     thumbnails: HashMap<Order, Cached<TextureHandle>>,
     full_images: HashMap<Order, Cached<FullImage>>,
     /// What was asked for in this frame and is not there yet.
@@ -120,7 +114,7 @@ impl Images {
             // With mipmaps the image does not shimmer when shown smaller than it is.
             let options = TextureOptions::LINEAR.with_mipmap_mode(Some(TextureFilter::Linear));
             match order.0 {
-                Quality::Thumbnail | Quality::Crop(_) => {
+                Quality::Thumbnail => {
                     let image = image.map(|d| ctx.load_texture(name, d.pixels, options));
                     self.thumbnails.insert(order, Cached { image, last_used });
                 }
@@ -138,11 +132,6 @@ impl Images {
 
     pub fn thumbnail(&mut self, screenshot: &Screenshot) -> State<TextureHandle> {
         search(&mut self.thumbnails, &mut self.orders, Quality::Thumbnail, screenshot, self.frame_no)
-    }
-
-    /// A square of the screenshot, given by its left, top and side in pixels.
-    pub fn crop(&mut self, screenshot: &Screenshot, area: [i32; 3]) -> State<TextureHandle> {
-        search(&mut self.thumbnails, &mut self.orders, Quality::Crop(area), screenshot, self.frame_no)
     }
 
     /// A thumbnail only if it is already loaded.
@@ -247,7 +236,6 @@ fn load(path: &Path, quality: Quality) -> Option<Decoded> {
     let original = [image.width(), image.height()];
     let image = match quality {
         Quality::Thumbnail => thumbnail(&image),
-        Quality::Crop(area) => crop_square(&image, area),
         Quality::FullImage if original[0].max(original[1]) > MAX_SIDE => image.thumbnail(MAX_SIDE, MAX_SIDE),
         Quality::FullImage => image,
     };
@@ -266,22 +254,6 @@ fn thumbnail(image: &DynamicImage) -> DynamicImage {
     if crop_width <= THUMBNAIL.0 { crop } else { crop.thumbnail_exact(THUMBNAIL.0, THUMBNAIL.1) }
 }
 
-/// A square of the image. Whatever falls outside it is left black.
-fn crop_square(image: &DynamicImage, [x, y, side]: [i32; 3]) -> DynamicImage {
-    let side = side.max(1);
-    let (x0, y0) = (x.max(0) as u32, y.max(0) as u32);
-    let width = (x + side).clamp(0, image.width() as i32) as u32;
-    let height = (y + side).clamp(0, image.height() as i32) as u32;
-    let mut frame_no = DynamicImage::new_rgb8(side as u32, side as u32);
-    if width > x0 && height > y0 {
-        let piece = image.crop_imm(x0, y0, width - x0, height - y0);
-        image::imageops::replace(&mut frame_no, &piece.to_rgba8(), x0 as i64 - x as i64, y0 as i64 - y as i64);
-    }
-    // Distant heads are enlarged with visible pixels, as in the game.
-    let filter = if (side as u32) < CROP { FilterType::Nearest } else { FilterType::Triangle };
-    frame_no.resize_exact(CROP, CROP, filter)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,17 +269,6 @@ mod tests {
         assert_eq!(sizes(1000, 4000), THUMBNAIL);
         assert_eq!(sizes(320, 180), (320, 180));
         assert_eq!(sizes(1, 1), (1, 1));
-    }
-
-    #[test]
-    fn a_crop_past_the_edge_is_filled() {
-        let green = image::Rgb([0, 200, 0]);
-        let image = DynamicImage::from(image::RgbImage::from_pixel(100, 50, green));
-        let r = crop_square(&image, [-20, -20, 40]).into_rgb8();
-        assert_eq!(r.dimensions(), (CROP, CROP));
-        assert_eq!(r.get_pixel(2, 2).0, [0, 0, 0], "outside the screenshot");
-        assert_eq!(*r.get_pixel(CROP - 3, CROP - 3), green);
-        assert_eq!(crop_square(&image, [500, 500, 40]).into_rgb8().get_pixel(9, 9).0, [0, 0, 0]);
     }
 
     #[test]

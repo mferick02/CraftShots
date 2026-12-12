@@ -1,9 +1,10 @@
 //! Recognizes the players in the screenshots.
 //!
 //! There are two clues. The name floating above the head is always drawn with the same font, so it
-//! is searched for as a known drawing ([`nametag`]). The skin is compared with the ones Minecraft
-//! already stores on the computer ([`head`]). Everything is done right here: no screenshot leaves
-//! the computer.
+//! can be read without knowing it ([`reader`]) and searched for where it is hard to make out
+//! ([`nametag`]). The skin is compared with the ones Minecraft already stores on the computer
+//! ([`head`]). Putting together what is seen in all the screenshots tells who is who
+//! ([`registry`]). Everything is done right here: no screenshot leaves the computer.
 
 pub mod album;
 pub mod analysis;
@@ -16,6 +17,8 @@ pub mod index;
 pub mod logs;
 pub mod nametag;
 pub mod picture;
+pub mod reader;
+pub mod registry;
 pub mod skin;
 
 pub use font::Font;

@@ -20,7 +20,7 @@ It opens maximized; F11 switches to fullscreen. It has five tabs:
 
 - **Gallery**: every screenshot in the library folder, by month and newest
   first. One click opens the viewer.
-- **Players**: which screenshots each person is in (see below).
+- **Players**: everyone who appears in them, with a search box (see below).
 - **Instances**: the ones it found, grouped by launcher, with a switch to stop
   collecting from any of them.
 - **Import**: for screenshots you kept by hand in another folder.
@@ -45,26 +45,35 @@ copy in the library folder: the original stays in its instance, unless you use
 
 ## Players
 
-Add someone by their Minecraft name and the app finds which screenshots they are in:
+Nobody has to be added: the app reads the names floating above the heads in all
+your screenshots and lists every player it finds, even those who show up only
+once, with the most frequent ones first. The search box finds any of them by
+name, and the page of each one has all their screenshots.
 
 1. **By the name above their head.** It reads it with the game's own font, so it
-   works with Minecraft's normal font and not with packs that change it.
+   works with Minecraft's normal font and not with packs that change it. A name
+   partly covered by something is joined to whoever was around at that time.
 2. **By their skin.** Below that name it looks at the face and searches for it
-   among the skins the game already stored on your computer. If it is one that
-   person did not have, it asks “Is this skin also …'s?”. A **Yes** joins it to
-   the others: each person can have every skin they have ever worn.
-3. **By their face, without a name.** With the confirmed skins it also searches
-   the screenshots where the name cannot be read, and asks before adding them.
+   among the skins the game already stored on your computer. Every skin that is
+   recognized is added to that player, so each one can have as many as they have
+   worn.
+3. **By their face, without a name.** With the skins seen below their name at
+   least twice, it also searches the screenshots taken around the same time in
+   which the name cannot be read.
+4. **Yourself.** The game never draws your own name, so you are recognized by
+   your face in the third person view. Your name comes from the game logs, which
+   also tell the accounts apart if several people play on the same computer.
 
-To not depend on what it works out, the page of each player has **Add skin…**:
-choose the PNG of the skin (64×64) and it is used as is. It is needed for skins
-the game no longer keeps.
+If something is wrong: **Hide player** takes off the list a name that was not a
+player (a sign, a pet), the cross on a skin removes it from that player, and in
+the viewer, opened from a player, **… isn't here** takes that screenshot out of
+theirs. **Add skin…** is for skins the game no longer keeps: choose the PNG
+(64×64). In the viewer, the names over the bottom edge are the players in that
+screenshot; click one to see all of theirs.
 
-In the viewer, opened from a player, **… isn't here** takes that screenshot out
-of theirs.
-
-Limits: with a helmet or from behind the skin is not recognized (the name is),
-and a skin with an almost plain face is never proposed, because it looks like
+Limits: a name that is always partly covered is not listed, because there is no
+telling who it is. With a helmet or from behind the skin is not recognized (the
+name is), and neither is a skin with an almost plain face, because it looks like
 any other. The first time it takes a good while with many screenshots; it runs
 in the background, with low priority and only while the window is open, and it
 carries on where it left off. No screenshot leaves your computer.

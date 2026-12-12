@@ -10,6 +10,8 @@ use craftshots_core::sources::discover;
 pub struct GameFiles {
     /// The game's `.jar` files, where the font is.
     pub jars: Vec<PathBuf>,
+    /// `assets` folders, with the texts of the game in every language.
+    pub assets: Vec<PathBuf>,
     /// `assets/skins` folders.
     pub skins: Vec<PathBuf>,
     /// `logs` folders of each instance.
@@ -20,10 +22,11 @@ impl GameFiles {
     pub fn search(env: &Environment) -> GameFiles {
         let mut r = GameFiles::default();
         for root in roots(env) {
-            let skins = root.join("assets/skins");
-            if skins.is_dir() {
-                r.skins.push(skins);
+            let assets = root.join("assets");
+            if assets.join("skins").is_dir() {
+                r.skins.push(assets.join("skins"));
             }
+            r.assets.push(assets);
             for (dir, sub) in [("versions", ""), ("libraries/com/mojang/minecraft", "client")] {
                 for version in folders_in(&root.join(dir)) {
                     let jars = files_in(&version).filter(|p| {

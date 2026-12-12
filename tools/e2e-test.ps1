@@ -176,7 +176,7 @@ try {
     $no_bom = New-Object System.Text.UTF8Encoding($false)
 
     Check (Wait-NoWindow) "the previous window is closed"
-    [IO.File]::WriteAllText("$Dir\requests.jsonl", (@{ type = 'check_folder'; path = $hand } | ConvertTo-Json -Compress), $no_bom)
+    [IO.File]::WriteAllText("$Dir\requests.jsonl", (@{ type = 'check'; path = $hand } | ConvertTo-Json -Compress), $no_bom)
     Remove-Item "$Dir\window.png" -ErrorAction SilentlyContinue
     (Start-App @()).WaitForExit(5000) | Out-Null
     Check (Wait-Until { Test-Path "$Dir\window.png" } 30) "the window asks to check the folder"

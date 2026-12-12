@@ -4,7 +4,7 @@
 //! the game. What they find is saved every few seconds: when the window opens again they carry on
 //! where they left off.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
@@ -15,6 +15,7 @@ use craftshots_players::album::{self, Album, Job, Outcome};
 use craftshots_players::analysis::Analyzer;
 use craftshots_players::game_files::GameFiles;
 use craftshots_players::logs::KnownPlayers;
+use craftshots_players::registry::Registry;
 use eframe::egui;
 
 use crate::common::lock;
@@ -24,26 +25,37 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(10);
 /// What the analysis is doing.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Phase {
-    /// There is nobody to look for.
+    /// Reading the font, the skins and the logs the game has stored.
     #[default]
-    Idle,
-    /// Reading the font and the skins the game has stored.
     Preparing,
     Scanning,
-    /// There is no Minecraft to take the font from: it can only search by skin.
+    /// There is no Minecraft to take the font from: names cannot be read.
     NoFont,
+}
+
+/// How much is left to look at.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Progress {
+    /// Screenshots whose names have not been read yet.
+    pub unread: usize,
+    /// Screenshots, read already, where someone in particular is being searched for.
+    pub searching: usize,
 }
 
 #[derive(Default)]
 struct BoardData {
     album: Album,
-    /// Name, path and time of each screenshot, newest first.
-    screenshots: Vec<(String, PathBuf, SystemTime)>,
-    in_progress: HashSet<String>,
-    phase: Phase,
+    /// Newest first.
+    screenshots: Vec<(String, SystemTime)>,
+    paths: HashMap<String, PathBuf>,
     known_players: KnownPlayers,
+    phase: Phase,
+    queue: VecDeque<Job>,
+    in_progress: usize,
     /// Changes every time any of the above changes.
     version: u64,
+    /// The version the queue was made for.
+    planned: u64,
     unsaved: bool,
     saved_at: Option<Instant>,
     running: bool,
@@ -84,16 +96,26 @@ impl Analysis {
         lock(&self.board.data).phase
     }
 
-    pub fn read<R>(&self, f: impl FnOnce(&Album, &KnownPlayers) -> R) -> R {
+    pub fn progress(&self) -> Progress {
+        lock(&self.board.data).progress()
+    }
+
+    /// Nothing left to look at or to prepare.
+    pub fn up_to_date(&self) -> bool {
         let d = lock(&self.board.data);
-        f(&d.album, &d.known_players)
+        d.phase != Phase::Preparing && d.planned == d.version && d.progress() == Progress::default()
+    }
+
+    /// Everyone found so far.
+    pub fn registry(&self) -> Registry {
+        lock(&self.board.data).registry()
     }
 
     /// Changes the album, saves it and puts the threads to work on what is missing.
     pub fn change<R>(&self, f: impl FnOnce(&mut Album) -> R) -> R {
         let mut d = lock(&self.board.data);
         let r = f(&mut d.album);
-        d.version += 1;
+        d.changed();
         d.unsaved = true;
         self.board.save(&mut d);
         self.board.wake.notify_all();
@@ -102,9 +124,15 @@ impl Analysis {
 
     pub fn set_screenshots(&self, screenshots: &[Screenshot]) {
         let mut d = lock(&self.board.data);
-        d.screenshots = screenshots.iter().map(|c| (c.name.clone(), c.path.clone(), c.taken_at())).collect();
-        d.version += 1;
+        d.screenshots = screenshots.iter().map(|c| (c.name.clone(), c.taken_at())).collect();
+        d.paths = screenshots.iter().map(|c| (c.name.clone(), c.path.clone())).collect();
+        d.changed();
         self.board.wake.notify_all();
+    }
+
+    /// Asks for another frame in a while.
+    pub fn look_again_in(&self, time: Duration) {
+        self.ctx.request_repaint_after(time);
     }
 
     /// Starts the threads the first time they are needed.
@@ -135,102 +163,107 @@ impl Board {
         }
     }
 
-    /// Waits until there is something to do. `None` if it is time to finish.
-    fn wait_for<T>(&self, ready: impl Fn(&mut BoardData) -> Option<T>) -> Option<T> {
+    /// Waits until there is a screenshot to look at. `None` if it is time to finish.
+    fn next_job(&self) -> Option<(Job, PathBuf, SystemTime)> {
         let mut d = lock(&self.data);
         loop {
             if d.close {
                 return None;
             }
-            if let Some(t) = ready(&mut d) {
-                return Some(t);
+            if let Some(job) = d.next() {
+                return Some(job);
             }
             self.save(&mut d);
             d = self.wake.wait(d).unwrap_or_else(|e| e.into_inner());
         }
     }
-
-    fn set_phase(&self, phase: Phase, ctx: &egui::Context) {
-        let mut d = lock(&self.data);
-        d.phase = phase;
-        d.version += 1;
-        ctx.request_repaint();
-    }
 }
 
 impl BoardData {
-    /// The next screenshot to look at. Names in all of them first, which say the most; faces after
-    /// that.
+    /// Something else is known: what was left to do may no longer be the same.
+    fn changed(&mut self) {
+        self.version += 1;
+        self.queue.clear();
+    }
+
+    fn progress(&self) -> Progress {
+        let unread = self.paths.keys().filter(|name| !self.album.screenshots.contains_key(*name)).count();
+        Progress { unread, searching: if unread == 0 { self.queue.len() + self.in_progress } else { 0 } }
+    }
+
+    fn list(&self) -> Vec<(&str, SystemTime)> {
+        self.screenshots.iter().map(|(name, taken_at)| (name.as_str(), *taken_at)).collect()
+    }
+
+    fn registry(&self) -> Registry {
+        Registry::build(&self.album, &self.known_players, &self.list())
+    }
+
+    /// The next screenshot to look at. What is worth looking for depends on what was found in the
+    /// others, so it is only thought over when everything planned is done.
     fn next(&mut self) -> Option<(Job, PathBuf, SystemTime)> {
-        let mut after = None;
-        for (name, path, taken_at) in &self.screenshots {
-            if self.in_progress.contains(name) {
-                continue;
-            }
-            let Some(job) = self.album.pending(name) else { continue };
-            let urgent = !job.names.is_empty();
-            if urgent || after.is_none() {
-                after = Some((job, path.clone(), *taken_at));
-            }
-            if urgent {
-                break;
-            }
+        if self.queue.is_empty() && self.in_progress == 0 && self.planned != self.version {
+            self.queue = self.registry().jobs(&self.album, &self.list()).into();
+            self.planned = self.version;
         }
-        let picked = after?;
-        self.in_progress.insert(picked.0.screenshot.clone());
-        Some(picked)
+        let job = self.queue.pop_front()?;
+        let taken_at = self.screenshots.iter().find(|(name, _)| *name == job.screenshot)?.1;
+        let path = self.paths.get(&job.screenshot)?.clone();
+        self.in_progress += 1;
+        Some((job, path, taken_at))
+    }
+
+    fn record(&mut self, outcome: Outcome) {
+        self.album.record(outcome);
+        self.in_progress -= 1;
+        self.version += 1;
+        self.unsaved = true;
     }
 }
 
 fn run_workers(board: &Board, env: &Environment, ctx: &egui::Context) {
     low_priority();
     let game_files = GameFiles::search(env);
-    std::thread::scope(|s| {
-        s.spawn(|| {
+    let (analyzer, known_players) = std::thread::scope(|s| {
+        let known_players = s.spawn(|| {
             low_priority();
-            let known_players = KnownPlayers::read(&game_files.logs);
-            let mut d = lock(&board.data);
-            // In case they added themselves before we knew which account is theirs.
-            for person in &mut d.album.people {
-                person.is_self |= known_players.account.as_ref() == Some(&person.name);
-            }
-            d.known_players = known_players;
-            d.version += 1;
-            ctx.request_repaint();
+            KnownPlayers::read(&game_files)
         });
-        analyze(board, &game_files, ctx);
+        let analyzer = Analyzer::prepare(&game_files, &board.dir);
+        (analyzer, known_players.join().unwrap_or_default())
     });
-}
-
-fn analyze(board: &Board, game_files: &GameFiles, ctx: &egui::Context) {
-    // Preparing the analysis is expensive: only once there is someone to look for.
-    if board.wait_for(|d| (!d.album.people.is_empty()).then_some(())).is_none() {
+    {
+        let mut d = lock(&board.data);
+        d.known_players = known_players;
+        d.phase = if analyzer.can_read() { Phase::Scanning } else { Phase::NoFont };
+        d.changed();
+        ctx.request_repaint();
+    }
+    // Without the font nothing would be found, and the screenshots would be left as read.
+    if !analyzer.can_read() {
         return;
     }
-    board.set_phase(Phase::Preparing, ctx);
-    let analyzer = Analyzer::prepare(game_files, &board.dir);
-    board.set_phase(if analyzer.can_read() { Phase::Scanning } else { Phase::NoFont }, ctx);
 
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 3).clamp(1, 4);
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
                 low_priority();
-                while let Some((job, path, taken_at)) = board.wait_for(BoardData::next) {
-                    let screenshot = job.screenshot.clone();
+                while let Some((job, path, taken_at)) = board.next_job() {
                     let duplicate = job.clone();
                     // One odd screenshot must not stop the analysis of the rest.
                     let outcome = catch_unwind(AssertUnwindSafe(|| analyzer.look(&path, taken_at, job)))
-                        .unwrap_or_else(|_| Outcome { job: duplicate, sightings: Vec::new() });
+                        .unwrap_or_else(|_| Outcome { job: duplicate, ..Outcome::default() });
                     let mut d = lock(&board.data);
-                    d.album.record(outcome);
-                    d.in_progress.remove(&screenshot);
-                    d.version += 1;
-                    d.unsaved = true;
+                    d.record(outcome);
                     if d.saved_at.is_none_or(|t| t.elapsed() > SAVE_INTERVAL) {
                         board.save(&mut d);
                     }
+                    let is_last = d.in_progress == 0;
                     drop(d);
+                    if is_last {
+                        board.wake.notify_all();
+                    }
                     ctx.request_repaint();
                 }
             });
@@ -249,32 +282,46 @@ fn low_priority() {
 
 #[cfg(test)]
 mod tests {
+    use craftshots_players::album::NameTag;
+    use craftshots_players::nametag::Hit;
+    use craftshots_players::reader::Certainty;
+
     use super::*;
 
-    #[test]
-    fn names_are_searched_first_and_faces_after() {
-        let mut d = BoardData::default();
-        d.screenshots = ["c", "b", "a"].map(|n| (n.to_string(), PathBuf::from(n), SystemTime::UNIX_EPOCH)).into();
-        assert!(d.next().is_none(), "without people there is nothing to look at");
-        d.album.add_person("Anna", false);
-        d.album.add_skin("Anna", "x", true);
-        let mut request = Vec::new();
-        while let Some((job, ..)) = d.next() {
-            request.push((job.screenshot.clone(), job.faces.len()));
-            d.in_progress.remove(&job.screenshot);
-            d.album.record(Outcome { job, sightings: vec![] });
+    fn board(names: &[&str]) -> BoardData {
+        BoardData {
+            screenshots: names.iter().map(|n| (n.to_string(), SystemTime::UNIX_EPOCH)).collect(),
+            paths: names.iter().map(|n| (n.to_string(), PathBuf::from(n))).collect(),
+            version: 1,
+            ..BoardData::default()
         }
-        let expected = [("c", 0), ("b", 0), ("a", 0), ("c", 1), ("b", 1), ("a", 1)];
-        assert_eq!(request, expected.map(|(n, faces)| (n.to_string(), faces)));
     }
 
     #[test]
-    fn two_threads_never_take_the_same_screenshot() {
-        let mut d = BoardData::default();
-        d.screenshots = ["b", "a"].map(|n| (n.to_string(), PathBuf::from(n), SystemTime::UNIX_EPOCH)).into();
-        d.album.add_person("Anna", false);
-        assert_eq!(d.next().unwrap().0.screenshot, "b");
-        assert_eq!(d.next().unwrap().0.screenshot, "a");
+    fn reads_everything_before_searching_for_anyone() {
+        let mut d = board(&["c", "b", "a"]);
+        assert_eq!(d.progress(), Progress { unread: 3, searching: 0 });
+        let first = d.next().unwrap().0;
+        let second = d.next().unwrap().0;
+        assert_eq!((first.screenshot.as_str(), second.screenshot.as_str()), ("c", "b"), "no two threads on the same");
+        let place = Hit { similarity: 0.99, x: 1.0, y: 1.0, scale: 3.0, width: 20.0 };
+        let anna =
+            NameTag { text: "Anna".into(), certainty: Certainty::Alone, place, skin: None, searched: false };
+        d.record(Outcome { job: first, names: vec![anna], ..Outcome::default() });
+        let third = d.next().unwrap().0;
+        assert!(third.read && d.next().is_none(), "the others are still busy: nothing new is planned yet");
+        d.record(Outcome { job: second, ..Outcome::default() });
         assert!(d.next().is_none());
+        d.record(Outcome { job: third, ..Outcome::default() });
+
+        // Everything is read: Anna is searched for in the other two, once.
+        let mut searched = Vec::new();
+        while let Some((job, ..)) = d.next() {
+            assert_eq!((job.read, &job.names[..]), (false, &["Anna".to_string()][..]));
+            searched.push(job.screenshot.clone());
+            d.record(Outcome { job, ..Outcome::default() });
+        }
+        assert_eq!(searched, ["b", "a"]);
+        assert_eq!((d.progress(), d.planned), (Progress::default(), d.version));
     }
 }

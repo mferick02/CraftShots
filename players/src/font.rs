@@ -12,6 +12,8 @@ pub const HEIGHT: usize = 8;
 pub struct Font {
     glyphs: [[u8; HEIGHT]; 128],
     widths: [u8; 128],
+    /// The same drawings by columns: bit 0 is the pixel at the top.
+    columns: Vec<(char, Vec<u8>)>,
 }
 
 /// A drawn text, one value per pixel.
@@ -43,7 +45,7 @@ impl Font {
         }
         // A resource pack may have it larger: the centre of each pixel is looked at.
         let step = cell / HEIGHT;
-        let mut font = Font { glyphs: [[0; HEIGHT]; 128], widths: [0; 128] };
+        let mut font = Font { glyphs: [[0; HEIGHT]; 128], widths: [0; 128], columns: Vec::new() };
         for c in 33..127 {
             let (cx, cy) = ((c % 16) * cell, (c / 16) * cell);
             for y in 0..HEIGHT {
@@ -57,7 +59,26 @@ impl Font {
             }
         }
         font.widths[b' ' as usize] = 3;
+        font.columns = font.by_columns();
         Some(font)
+    }
+
+    fn by_columns(&self) -> Vec<(char, Vec<u8>)> {
+        let column = |glyph: &[u8; HEIGHT], x: usize| {
+            glyph.iter().enumerate().map(|(y, row)| (row >> x & 1) << y).sum()
+        };
+        self.glyphs().map(|(c, glyph, width)| (c, (0..width).map(|x| column(glyph, x)).collect())).collect()
+    }
+
+    /// Every character with its columns.
+    pub fn columns(&self) -> impl Iterator<Item = (char, &[u8])> {
+        self.columns.iter().map(|(c, drawing)| (*c, drawing.as_slice()))
+    }
+
+    /// Every character, with its rows and its width.
+    pub fn glyphs(&self) -> impl Iterator<Item = (char, &[u8; HEIGHT], usize)> {
+        let glyph = |c: char| (c, &self.glyphs[c as usize], self.widths[c as usize] as usize);
+        (33..127u8).map(char::from).map(glyph).filter(|g| g.2 > 0)
     }
 
     /// Writes a text on one line. `None` if some character is not in the font.
@@ -87,7 +108,7 @@ pub mod tests {
 
     /// A made-up font for the tests: each character is a different 5 × 7 drawing.
     pub fn made_up() -> Font {
-        let mut font = Font { glyphs: [[0; HEIGHT]; 128], widths: [0; 128] };
+        let mut font = Font { glyphs: [[0; HEIGHT]; 128], widths: [0; 128], columns: Vec::new() };
         for c in 33..127usize {
             let mut random = (c as u32).wrapping_mul(2_654_435_761);
             for y in 0..7 {
@@ -100,6 +121,7 @@ pub mod tests {
             font.widths[c] = 5;
         }
         font.widths[b' ' as usize] = 3;
+        font.columns = font.by_columns();
         font
     }
 

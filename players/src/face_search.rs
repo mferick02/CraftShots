@@ -2,7 +2,7 @@
 //! interface hidden, in third person or behind a wall.
 //!
 //! Without the name there is no telling where to look, so it only finds faces almost from the front
-//! and without a helmet. That is why the result is always a question.
+//! and without a helmet.
 
 use crate::head::{Pose, look, refine};
 use crate::nametag::{Hit, Searcher};
@@ -77,22 +77,33 @@ impl Searcher {
     }
 }
 
+/// Where the name would be for a face of that size centred there, as [`look`] expects it.
+pub(crate) fn name_above((x, y): (f32, f32), side: f32) -> Hit {
+    let scale = side / FONT_PIXELS_PER_FACE;
+    Hit { similarity: 0.0, x, y: y - NAME_TO_FACE * scale, scale, width: 0.0 }
+}
+
+/// A face that looks straight at the camera.
+pub(crate) const FACING: Pose = Pose { camera: 0.0, yaw: 0.0, pitch: 0.0, neck: 1.0, side: 0.0, size: 1.0, fov: 80.0 };
+
+/// How much the colours of that place differ from the face, compared with its brightness.
+pub(crate) fn recoloring(picture: &Picture, face: &Face, place: &Hit, pose: &Pose) -> f32 {
+    let brightness = face.difference(&[[0.0; 3]; PIXELS]).max(1.0);
+    look(picture, place, pose, Some(face)).map_or(1.0, |v| face.difference(&v) / brightness)
+}
+
 /// Compares the face in colour, refining the pose. The same box can be a large face turned far away
 /// or a smaller one from the front: all of them are tried.
 fn close_up(picture: &Picture, face: &Face, c: &Candidate) -> Option<FaceHit> {
     let mut best: Option<FaceHit> = None;
-    let brightness = face.difference(&[[0.0; 3]; PIXELS]).max(1.0);
     for pitch in [0.0f32, 32.0, -32.0] {
         let side = (c.height / pitch.to_radians().cos()).max(c.width);
-        let scale = side / FONT_PIXELS_PER_FACE;
-        let place = Hit { similarity: 0.0, x: c.x, y: c.y - NAME_TO_FACE * scale, scale, width: 0.0 };
+        let place = name_above((c.x, c.y), side);
         let yaw = (c.width / side).acos().to_degrees();
         for yaw in [yaw, -yaw] {
-            let from = Pose { camera: 0.0, yaw, pitch, neck: 1.0, side: 0.0, size: 1.0, fov: 80.0 };
-            let (similarity, pose) = refine(picture, &place, face, from);
+            let (similarity, pose) = refine(picture, &place, face, Pose { yaw, pitch, ..FACING });
             if best.is_none_or(|m| similarity > m.similarity) {
-                let seen = look(picture, &place, &pose, Some(face));
-                let difference = seen.map_or(1.0, |v| face.difference(&v) / brightness);
+                let difference = recoloring(picture, face, &place, &pose);
                 best = Some(FaceHit { similarity, place, pose, difference });
             }
         }

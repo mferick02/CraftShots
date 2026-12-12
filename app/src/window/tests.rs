@@ -5,8 +5,9 @@ use std::sync::mpsc::channel;
 
 use egui::{Event, PointerButton, Pos2, RawInput, pos2};
 
-use craftshots_players::album::{Album, Job, Outcome, Sighting, Via};
+use craftshots_players::album::{Job, NameTag, Outcome, WornSkin};
 use craftshots_players::nametag::Hit;
+use craftshots_players::reader::Certainty;
 
 use super::*;
 
@@ -44,13 +45,13 @@ impl Bench {
             ..UiState::default()
         });
         let mut bench = Bench { ctx, app, requested, count, time: 0.0, requests: vec![], nodes: vec![], tmp };
-        bench.frame_no(vec![]);
+        bench.frame(vec![]);
         bench.serve_listing();
         bench
     }
 
     /// Draws a frame with those events.
-    fn frame_no(&mut self, events: Vec<Event>) {
+    fn frame(&mut self, events: Vec<Event>) {
         self.time += 0.1;
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, WINDOW)),
@@ -87,13 +88,13 @@ impl Bench {
             }
             other => panic!("expected a reading of the folder, not {other:?}"),
         }
-        self.frame_no(vec![]);
-        self.frame_no(vec![]);
+        self.frame(vec![]);
+        self.frame(vec![]);
     }
 
     fn pressed_key(&mut self, key: Key) {
-        self.frame_no(vec![pressed_key(key, true)]);
-        self.frame_no(vec![pressed_key(key, false)]);
+        self.frame(vec![pressed_key(key, true)]);
+        self.frame(vec![pressed_key(key, false)]);
     }
 
     fn click(&mut self, pos: Pos2) {
@@ -103,10 +104,10 @@ impl Bench {
             pressed,
             modifiers: Modifiers::NONE,
         };
-        self.frame_no(vec![Event::PointerMoved(pos)]);
-        self.frame_no(vec![button(true)]);
-        self.frame_no(vec![button(false)]);
-        self.frame_no(vec![]);
+        self.frame(vec![Event::PointerMoved(pos)]);
+        self.frame(vec![button(true)]);
+        self.frame(vec![button(false)]);
+        self.frame(vec![]);
     }
 
     fn in_viewer(&self) -> Option<&str> {
@@ -154,15 +155,15 @@ fn a_click_in_the_gallery_opens_the_viewer_and_arrows_move_it() {
 fn delete_key_removes_the_shot_and_moves_to_the_next() {
     let mut b = Bench::new(&[A, B, C]);
     b.app.open_viewer(1);
-    b.frame_no(vec![pressed_key(Key::Delete, true)]);
+    b.frame(vec![pressed_key(Key::Delete, true)]);
     assert_eq!(b.in_viewer(), Some(A), "it takes the place of the deleted one");
     assert_eq!(b.tasks(), [FileTask::Delete(b.path(B))]);
 
     // While the key is held down, Windows sends it again without a release.
-    b.frame_no(vec![pressed_key(Key::Delete, true)]);
-    b.frame_no(vec![pressed_key(Key::Delete, true)]);
+    b.frame(vec![pressed_key(Key::Delete, true)]);
+    b.frame(vec![pressed_key(Key::Delete, true)]);
     assert_eq!(b.tasks(), [], "holding the key down deletes no more");
-    b.frame_no(vec![pressed_key(Key::Delete, false)]);
+    b.frame(vec![pressed_key(Key::Delete, false)]);
     b.pressed_key(Key::Delete);
     assert_eq!(b.tasks(), [FileTask::Delete(b.path(A))], "pressing it again does");
 }
@@ -180,7 +181,7 @@ fn deleting_the_last_one_closes_the_viewer() {
 fn the_viewers_delete_button_works() {
     let mut b = Bench::new(&[A, B]);
     b.app.open_viewer(0);
-    b.frame_no(vec![]);
+    b.frame(vec![]);
     b.click(pos2(WINDOW.x - 50.0, 28.0));
     assert_eq!(b.tasks(), [FileTask::Delete(b.path(B))]);
     assert_eq!(b.in_viewer(), Some(A));
@@ -196,7 +197,7 @@ fn an_old_listing_does_not_bring_back_the_deleted_one() {
     let list = craftshots_core::library::list_all(b.tmp.path());
     assert_eq!(list.len(), 3);
     b.count.send(Done::Ready(b.tmp.path().to_path_buf(), list)).unwrap();
-    b.frame_no(vec![]);
+    b.frame(vec![]);
     assert_eq!(b.app.screenshots.len(), 2);
     assert_eq!(b.in_viewer(), Some(B));
 }
@@ -209,7 +210,7 @@ fn undo_restores_the_last_deleted_and_returns_to_it() {
     assert_eq!(b.tasks(), [FileTask::Delete(b.path(B))]);
     std::fs::rename(b.path(B), b.path("recycle bin")).unwrap();
     b.count.send(Done::Deleted(b.path(B), Ok(()))).unwrap();
-    b.frame_no(vec![]);
+    b.frame(vec![]);
     assert!(b.app.actions.contains(&Action::Request(Request::Recount)), "it tells the background process");
     assert!(b.app.note.as_ref().is_some_and(|n| n.undo));
     b.serve_listing();
@@ -222,11 +223,11 @@ fn undo_restores_the_last_deleted_and_returns_to_it() {
         repeat: false,
         modifiers: Modifiers::CTRL | Modifiers::COMMAND,
     };
-    b.frame_no(vec![ctrl_z]);
+    b.frame(vec![ctrl_z]);
     assert_eq!(b.tasks(), [FileTask::Restore(b.path(B))]);
     std::fs::rename(b.path("recycle bin"), b.path(B)).unwrap();
     b.count.send(Done::Restored(b.path(B), Ok(()))).unwrap();
-    b.frame_no(vec![]);
+    b.frame(vec![]);
     b.serve_listing();
     assert_eq!(b.in_viewer(), Some(B));
 }
@@ -238,7 +239,7 @@ fn if_it_cannot_be_deleted_it_comes_back_with_a_notice() {
     b.pressed_key(Key::Delete);
     b.tasks();
     b.count.send(Done::Deleted(b.path(B), Err("in use".into()))).unwrap();
-    b.frame_no(vec![]);
+    b.frame(vec![]);
     b.serve_listing();
     assert_eq!(b.app.screenshots.len(), 2);
     assert!(b.app.note.as_ref().is_some_and(|n| n.error && n.text.contains("in use")));
@@ -251,7 +252,7 @@ fn copy_delivers_the_full_image() {
     // It is read on another thread; until it is ready there is nothing to copy.
     let copied = (0..200).find_map(|_| {
         std::thread::sleep(std::time::Duration::from_millis(10));
-        bench.frame_no(vec![Event::Copy]);
+        bench.frame(vec![Event::Copy]);
         bench.requests.iter().find_map(|o| match o {
             egui::OutputCommand::CopyImage(image) => Some(image.clone()),
             _ => None,
@@ -267,12 +268,12 @@ fn every_screen_is_drawn() {
     let mut b = Bench::new(&[A]);
     for (tab, _) in Tab::ALL {
         b.app.tab = tab;
-        b.frame_no(vec![]);
+        b.frame(vec![]);
     }
     b.app.state.configured = false;
-    b.frame_no(vec![]);
+    b.frame(vec![]);
     b.app.has_state = false;
-    b.frame_no(vec![]);
+    b.frame(vec![]);
 }
 
 // ───────────────────────── players ─────────────────────────
@@ -289,60 +290,59 @@ impl Bench {
     /// Clicks the button with that text or label.
     fn press(&mut self, text: &str) {
         self.ctx.enable_accesskit();
-        self.frame_no(vec![]);
+        self.frame(vec![]);
         let nodes = std::mem::take(&mut self.nodes);
-        let box_sum = nodes.iter().find(|(name, _)| name == text).map(|(_, box_sum)| *box_sum);
+        let place = nodes.iter().find(|(name, _)| name == text).map(|(_, place)| *place);
         let names: Vec<&String> = nodes.iter().map(|(n, _)| n).collect();
-        self.click(box_sum.unwrap_or_else(|| panic!("there is no “{text}” among {names:?}")).center());
+        self.click(place.unwrap_or_else(|| panic!("there is no “{text}” among {names:?}")).center());
     }
 
     fn typed(&mut self, text: &str) {
-        self.frame_no(vec![Event::Text(text.into())]);
+        self.frame(vec![Event::Text(text.into())]);
     }
 
     fn players(&mut self) -> &mut Players {
         &mut self.app.players
     }
 
-    /// What the analysis would have found in a screenshot.
-    fn find_player(&mut self, screenshot: &str, person: &str, via: Via, skin: Option<&str>) {
-        let place = Hit { similarity: 0.9, x: 10.0, y: 5.0, scale: 1.5, width: 10.0 };
-        let sighting = Sighting {
-            person: person.into(),
-            via,
-            place,
-            skin: skin.map(str::to_string),
-            similarity: 0.95,
-            compared: 0,
-            answer: None,
+    /// Notes down those names in a screenshot, as the analysis would do.
+    fn read_names(&mut self, screenshot: &str, names: &[(&str, Option<&str>)]) {
+        let tag = |(text, skin): &(&str, Option<&str>)| NameTag {
+            text: text.to_string(),
+            certainty: Certainty::Alone,
+            place: Hit { similarity: 0.98, x: 10.0, y: 5.0, scale: 1.5, width: 10.0 },
+            skin: skin.map(|id| WornSkin { id: id.into(), similarity: 0.97 }),
+            searched: false,
         };
-        let job = Job { screenshot: screenshot.into(), ..Job::default() };
-        self.players().analysis.change(|album| album.record(Outcome { job, sightings: vec![sighting] }));
+        let job = Job { screenshot: screenshot.into(), read: true, ..Job::default() };
+        let names = names.iter().map(tag).collect();
+        self.players().change(|album| album.record(Outcome { job, names, ..Outcome::default() }));
     }
 
-    /// The skins a person has in the album.
-    fn skins_of(&mut self, person: &str) -> Vec<String> {
-        let read = |album: &Album| album.person(person).map(|p| p.skins.iter().map(|s| s.id.clone()).collect());
-        self.players().analysis.read(|album, _| read(album)).unwrap_or_default()
+    /// The names on the screen, in the order in which they are drawn.
+    fn visible(&mut self, among: &[&str]) -> Vec<String> {
+        self.ctx.enable_accesskit();
+        self.frame(vec![]);
+        let names = self.nodes.iter().map(|(name, _)| name.clone());
+        names.filter(|n| among.contains(&n.as_str())).collect()
     }
 }
 
 #[test]
-fn a_player_is_added_and_their_screenshots_open_in_the_viewer() {
+fn everyone_found_is_listed_and_their_screenshots_open_in_the_viewer() {
     let mut b = Bench::new(&[A, B, C]);
+    b.read_names(A, &[("Anna_1", None)]);
+    b.read_names(B, &[("Bruno", None), ("Anna_1", None)]);
+    b.read_names(C, &[]);
     b.app.tab = Tab::Players;
-    b.press("Minecraft name");
-    b.typed("Anna_1");
-    b.press("Add player");
-    b.find_player(B, "Anna_1", Via::Name, None);
-    b.find_player(A, "Anna_1", Via::Name, None);
+    assert_eq!(b.visible(&["Anna_1", "Bruno"]), ["Anna_1", "Bruno"], "the most frequent first");
     b.press("Anna_1");
     assert_eq!(b.app.players.opened.as_deref(), Some("Anna_1"));
-    b.frame_no(vec![]);
+    b.frame(vec![]);
     assert_eq!(b.app.players.screenshots.len(), 2, "only theirs");
 
     b.app.open_player_viewer(0);
-    b.frame_no(vec![]);
+    b.frame(vec![]);
     assert_eq!(b.app.viewer_list()[0].name, B);
     b.pressed_key(Key::ArrowRight);
     b.pressed_key(Key::ArrowRight);
@@ -356,58 +356,65 @@ fn a_player_is_added_and_their_screenshots_open_in_the_viewer() {
 }
 
 #[test]
-fn a_name_with_an_unknown_skin_asks_and_yes_joins_it() {
-    let mut b = Bench::new(&[A, B]);
-    b.players().add_player("Anna").unwrap();
-    let file = test_skin(b.tmp.path(), "one.png", 40);
-    b.players().add_skin("Anna", &file).unwrap();
-    assert!(b.players().add_skin("Anna", &file).unwrap_err().contains("already had"));
-    let folder = b.players().analysis.skins_folder();
-    let other = test_skin(b.tmp.path(), "other.png", 200);
-    let other = craftshots_players::analysis::store_skin(&other, &folder).unwrap();
-    b.find_player(A, "Anna", Via::Name, Some(&other));
-    b.frame_no(vec![]);
-    b.app.tab = Tab::Players;
-    b.press("Yes, it's theirs");
-    assert_eq!(b.skins_of("Anna").len(), 2, "one person with two skins");
-    assert!(b.skins_of("Anna").contains(&other));
-    b.frame_no(vec![]);
-    assert_eq!(b.app.players.questions(), 0);
-
-    // The answers survive closing the window.
-    let dir = b.tmp.path().join("album");
-    let fresh = Players::new(&b.ctx, Environment::default(), dir);
-    assert_eq!(fresh.analysis.read(|album, _| album.people[0].skins.len()), 2);
-}
-
-#[test]
-fn a_nameless_face_is_confirmed_leaving_out_the_marked_ones() {
-    let mut b = Bench::new(&[A, B, C]);
-    b.players().add_player("Anna").unwrap();
-    let file = test_skin(b.tmp.path(), "one.png", 40);
-    b.players().add_skin("Anna", &file).unwrap();
-    let skin = b.skins_of("Anna").remove(0);
-    for screenshot in [A, B, C] {
-        b.find_player(screenshot, "Anna", Via::Face, Some(&skin));
-    }
-    b.app.tab = Tab::Players;
-    b.frame_no(vec![]);
-    b.press(B);
-    b.press("Yes, except the marked ones");
-    b.players().open(Some("Anna".into()));
-    b.frame_no(vec![]);
-    let theirs: Vec<&str> = b.app.players.screenshots.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(theirs, [C, A]);
-    assert_eq!(b.app.players.questions(), 0);
-}
-
-#[test]
-fn a_file_that_is_not_a_skin_is_explained() {
+fn the_search_box_finds_a_player_and_enter_opens_them() {
     let mut b = Bench::new(&[A]);
-    b.players().add_player("Anna").unwrap();
+    b.read_names(A, &[("Anna", None), ("Joanna", None), ("Bruno", None)]);
+    b.app.tab = Tab::Players;
+    b.press("Search players");
+    b.typed("ANN");
+    assert_eq!(b.visible(&["Anna", "Joanna", "Bruno"]), ["Anna", "Joanna"]);
+    b.typed("x");
+    assert!(b.visible(&["Anna", "Joanna", "Bruno"]).is_empty());
+    b.pressed_key(Key::Backspace);
+    b.pressed_key(Key::Enter);
+    assert_eq!(b.app.players.opened.as_deref(), Some("Anna"), "whoever starts like that goes first");
+}
+
+#[test]
+fn the_viewer_says_who_is_there_and_takes_to_their_page() {
+    let mut b = Bench::new(&[A, B]);
+    b.read_names(B, &[("Anna", None), ("Bruno", None)]);
+    b.app.open_viewer(0);
+    assert_eq!(b.visible(&["Anna", "Bruno"]), ["Anna", "Bruno"]);
+    b.press("Bruno");
+    assert!(b.app.viewer.is_none() && b.app.tab == Tab::Players);
+    assert_eq!(b.app.players.opened.as_deref(), Some("Bruno"));
+}
+
+#[test]
+fn a_hidden_player_comes_back_from_the_end_of_the_list() {
+    let mut b = Bench::new(&[A]);
+    b.read_names(A, &[("Anna", None), ("Shop", None)]);
+    b.app.tab = Tab::Players;
+    b.press("Shop");
+    b.press("Hide player");
+    assert_eq!(b.visible(&["Anna", "Shop"]), ["Anna"]);
+    b.press("1 hidden player");
+    b.press("Shop");
+    assert_eq!(b.app.players.opened, None, "it only goes back to the list");
+    assert_eq!(b.visible(&["Anna", "Shop"]), ["Anna", "Shop"]);
+}
+
+#[test]
+fn a_player_has_the_skins_found_and_the_ones_added_by_hand() {
+    let mut b = Bench::new(&[A]);
+    let folder = b.players().analysis.skins_folder();
+    let (found, mine) = (test_skin(b.tmp.path(), "a.png", 200), test_skin(b.tmp.path(), "b.png", 40));
+    let found = craftshots_players::analysis::store_skin(&found, &folder).unwrap();
+    b.read_names(A, &[("Anna", Some(&found))]);
+    b.players().add_skin("Anna", &mine).unwrap();
+    assert!(b.players().add_skin("Anna", &mine).unwrap_err().contains("already had"));
     let screenshot = b.path(A);
     let error = b.players().add_skin("Anna", &screenshot).unwrap_err();
     assert!(error.contains("64×36") && error.contains("64×64"), "{error}");
-    assert!(b.players().add_player("with spaces").is_err());
-    assert!(b.players().add_player("ANNA").unwrap_err().contains("already on"));
+
+    // It survives closing the window.
+    let mut fresh = Players::new(&b.ctx, Environment::default(), b.tmp.path().join("album"));
+    fresh.set_screenshots(&b.app.screenshots);
+    let registry = fresh.analysis.registry();
+    let skins = &registry.player("Anna").unwrap().skins;
+    assert_eq!(skins.iter().map(|s| s.by_hand).collect::<Vec<_>>(), [false, true]);
+    b.app.tab = Tab::Players;
+    b.app.players.open(Some("Anna".into()));
+    b.frame(vec![]);
 }

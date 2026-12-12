@@ -374,7 +374,7 @@ impl App {
                 self.screenshots.retain(|c| !self.deleting.contains(&c.path));
                 self.players.set_screenshots(&self.screenshots);
                 if !cfg!(test) {
-                    self.players.start_if_needed();
+                    self.players.analysis.start();
                 }
                 self.players.refresh(&self.screenshots);
                 self.readjust_viewer();
@@ -587,12 +587,9 @@ impl App {
                 }
             }
             Tab::Players => {
-                if !cfg!(test) {
-                    self.players.start();
-                }
                 match self.players.show(ui, &self.screenshots, &mut self.images, &mut self.actions) {
                     Some(TabRequest::View(i)) => self.open_player_viewer(i),
-                    Some(TabRequest::Announce(text, error)) => self.announce(ui.ctx(), text, error, false),
+                    Some(TabRequest::Announce(text)) => self.announce(ui.ctx(), text, false, false),
                     None => {}
                 }
             }
@@ -603,9 +600,13 @@ impl App {
     }
 
     fn draw_viewer(&mut self, ui: &mut Ui) {
+        if self.players.refresh(&self.screenshots) {
+            self.readjust_viewer();
+        }
         let Some(viewer) = self.viewer.as_mut() else { return };
         let list = if viewer.player.is_some() { &self.players.screenshots } else { &self.screenshots };
-        let order = viewer.show(ui, list, &mut self.images);
+        let players = list.get(viewer.index).map(|c| self.players.present_in(&c.name)).unwrap_or_default();
+        let order = viewer.show(ui, list, &players, &mut self.images);
         let index = viewer.index;
         let screenshot = list[index].clone();
         match order {
@@ -619,6 +620,11 @@ impl App {
             }
             Some(Order::ShowInFolder) => {
                 self.actions.push(Action::ShowInFolder(screenshot.path));
+            }
+            Some(Order::OpenPlayer(name)) => {
+                self.viewer = None;
+                self.tab = Tab::Players;
+                self.players.open(Some(name));
             }
             Some(Order::NotPresent) => {
                 self.players.remove_screenshot(&screenshot.name);
@@ -649,7 +655,6 @@ impl App {
                     let badge = !active
                         && match tab {
                             Tab::Import => self.state.import.as_ref().is_some_and(is_waiting),
-                            Tab::Players => self.players.questions() > 0,
                             _ => false,
                         };
                     if tab_button(ui, name, active, badge) {
@@ -696,12 +701,12 @@ impl App {
 
     fn show_note(&mut self, ctx: &egui::Context) {
         let Some(note) = &self.note else { return };
-        let remaining_questions = note.to - ctx.input(|i| i.time);
-        if remaining_questions <= 0.0 {
+        let left = note.to - ctx.input(|i| i.time);
+        if left <= 0.0 {
             self.note = None;
             return;
         }
-        ctx.request_repaint_after_secs(remaining_questions as f32);
+        ctx.request_repaint_after_secs(left as f32);
         let (mut undo, mut close) = (false, false);
         let dark = ctx.style_of(egui::Theme::Dark);
         egui::Area::new(egui::Id::unique("note"))
@@ -763,7 +768,7 @@ impl App {
         // Looking at every screenshot takes a good while: the picture shows whatever there is.
         let started = *self.picture.started.get_or_insert_with(Instant::now);
         let scanned = self.tab != Tab::Players
-            || self.players.up_to_date()
+            || self.players.analysis.up_to_date()
             || started.elapsed() > Duration::from_secs(15);
         let loaded = !self.state.configured || (self.has_listing && self.images.up_to_date() && scanned);
         let due = match self.picture.since {

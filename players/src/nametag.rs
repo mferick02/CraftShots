@@ -72,7 +72,7 @@ impl Searcher {
     pub fn above_heads(&mut self, font: &Font, name: &str) -> Vec<Hit> {
         let Some(bitmap) = font.render(name) else { return Vec::new() };
         let mut hits = self.search(font, name);
-        hits.retain(|h| !is_interface(&self.brightness, font, &bitmap, h) && !between_lines(&self.brightness, h));
+        hits.retain(|h| floats(&self.brightness, font, &bitmap, h));
         hits
     }
 
@@ -183,6 +183,11 @@ impl Level {
             }
         });
     }
+}
+
+/// Whether a text floats in the world instead of being part of the interface.
+pub(crate) fn floats(brightness: &Plane, font: &Font, bitmap: &Bitmap, h: &Hit) -> bool {
+    !is_interface(brightness, font, bitmap, h) && !between_lines(brightness, h)
 }
 
 /// Tells the name floating above a player from the one written in the chat, the minimap or a list:
@@ -358,6 +363,35 @@ fn enlarge(bitmap: &Bitmap, scale: f32) -> (Vec<f32>, usize, usize) {
         }
     }
     (data, w, h)
+}
+
+/// How similar the picture is to that text drawn at that place, from 0 to 1.
+pub(crate) fn similarity_at(brightness: &Plane, bitmap: &Bitmap, h: &Hit) -> f32 {
+    let (pw, ph) = (bitmap.width as isize + 2, HEIGHT as isize + 2);
+    let (x0, y0) = (h.x - h.scale, h.y - h.scale);
+    let (left, top) = (x0.round().max(0.0) as usize, y0.round().max(0.0) as usize);
+    let right = ((x0 + pw as f32 * h.scale).round() as usize).min(brightness.width);
+    let bottom = ((y0 + ph as f32 * h.scale).round() as usize).min(brightness.height);
+    let point = |x: isize, y: isize| {
+        let inside = (1..=bitmap.width as isize).contains(&x) && (1..=HEIGHT as isize).contains(&y);
+        (inside && bitmap.pixels[((y - 1) * bitmap.width as isize + x - 1) as usize]) as u8 as f32
+    };
+    let (mut n, mut st, mut sv, mut stt, mut svv, mut stv) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for y in top..bottom {
+        let v = (y as f32 + 0.5 - y0) / h.scale;
+        for x in left..right {
+            let u = (x as f32 + 0.5 - x0) / h.scale;
+            let (t, b) = (point(u.floor() as isize, v.floor() as isize), brightness.data[y * brightness.width + x]);
+            n += 1.0;
+            st += t;
+            sv += b;
+            stt += t * t;
+            svv += b * b;
+            stv += t * b;
+        }
+    }
+    let (dt, dv) = (stt - st * st / n.max(1.0), svv - sv * sv / n.max(1.0));
+    if dt <= 0.0 || dv <= n * MIN_CONTRAST { 0.0 } else { (stv - st * sv / n) / (dt * dv).sqrt() }
 }
 
 /// Keeps the best match of each place.

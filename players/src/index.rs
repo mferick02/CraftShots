@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::face_search::{FACING, name_above};
 use crate::game_files::{files_in, folders_in};
 use crate::head::{FaceView, Pose, look, poses, refine};
 use crate::nametag::Hit;
@@ -130,11 +131,56 @@ impl SkinIndex {
             }
         }
         finalists.sort_by(|a, b| b.1.total_cmp(&a.1));
+        self.winner(&finalists)
+    }
+
+    /// The first of some skins already sorted.
+    fn winner(&self, finalists: &[(usize, f32, Pose)]) -> Option<SkinMatch> {
         let &(skin, similarity, pose) = finalists.first()?;
         let picked = self.skins[skin].face.view();
         let other = |i: usize| self.skins[i].face.difference(&picked) > NEARLY_EQUAL;
         let runner_up = finalists.iter().find(|(i, ..)| other(*i)).map_or(0.0, |f| f.1);
         Some(SkinMatch { skin, similarity, runner_up, pose })
+    }
+
+    /// The skin of a face that looks straight at the camera right in the middle of the picture, and
+    /// where its name would be. That is how whoever plays looks in the third person view: the
+    /// camera always points at their eyes.
+    pub fn recognize_middle(&self, picture: &Picture) -> Option<(SkinMatch, Hit)> {
+        /// Side of the face compared with the height of the picture. The usual one depends on the
+        /// field of view, and with a wall behind the camera it comes closer.
+        const SIDES: (f32, f32) = (0.035, 0.22);
+        /// How far above the middle its centre is, in skin pixels.
+        const RISES: [f32; 4] = [0.0, 0.5, 1.0, 1.5];
+        const MAX_TURN: f32 = 12.0;
+        let (width, height) = (picture.width as f32, picture.height as f32);
+        let mut best_places = vec![(0.0f32, 0.0f32, 0.0f32); self.skins.len()];
+        let mut side = height * SIDES.0;
+        while side < height * SIDES.1 {
+            for rise in RISES {
+                let y = height / 2.0 - rise * side / SIDE as f32;
+                let Some(view) = look(picture, &name_above((width / 2.0, y), side), &FACING, None) else { continue };
+                let view = reduce(&view);
+                for (best, skin) in best_places.iter_mut().zip(&self.coarse) {
+                    let v = product(&view, skin);
+                    if v > best.0 {
+                        *best = (v, y, side);
+                    }
+                }
+            }
+            side *= 1.05;
+        }
+        let mut order: Vec<usize> = (0..best_places.len()).filter(|i| best_places[*i].0 > 0.5).collect();
+        order.sort_unstable_by(|a, b| best_places[*b].0.total_cmp(&best_places[*a].0));
+        let place = |i: usize| name_above((width / 2.0, best_places[i].1), best_places[i].2);
+        let refined = order.into_iter().take(REFINED_TWICE * 2).map(|i| {
+            let (v, p) = refine(picture, &place(i), &self.skins[i].face, FACING);
+            (i, v, p)
+        });
+        let mut finalists: Vec<(usize, f32, Pose)> = refined.filter(|(.., p)| p.yaw.abs() <= MAX_TURN).collect();
+        finalists.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let winner = self.winner(&finalists)?;
+        Some((winner, place(winner.skin)))
     }
 }
 

@@ -5,21 +5,20 @@ use std::time::{Duration, SystemTime};
 
 use image::RgbaImage;
 
-use crate::album::{IMPROVEMENT, Job, Outcome, SKINS_FOLDER, Sighting, Via, face_is_visible};
-use crate::face_search::FaceHit;
+use crate::album::{FaceJob, Job, Lookalike, NameTag, Outcome, SKINS_FOLDER, WornSkin, face_is_visible};
+use crate::face_search::{FaceHit, recoloring};
 use crate::font::Font;
 use crate::game_files::GameFiles;
 use crate::head::{FaceView, look};
 use crate::index::{SkinIndex, SkinMatch, open};
 use crate::nametag::{Hit, Searcher};
 use crate::picture::Picture;
+use crate::reader::{self, Certainty, Reading};
 use crate::skin::{Face, is_skin};
 
-/// Least similarity to a skin already known to be that person's.
+/// Least similarity to a skin the user said is that player's.
 const KNOWN_SIMILARITY: f32 = 0.85;
-/// With this similarity there is no need to look for another skin that fits better.
-const FULL_SIMILARITY: f32 = 0.985;
-/// To propose an unknown skin: very similar, or quite similar and far ahead of the rest.
+/// To believe in any other skin: very similar, or quite similar and far ahead of the rest.
 const SURE_SIMILARITY: f32 = 0.93;
 const GOOD_SIMILARITY: f32 = 0.88;
 const LEAD: f32 = 0.08;
@@ -28,7 +27,7 @@ const MIN_BRIGHTNESS: f32 = 33.0;
 /// If the game first saw that skin after the screenshot was taken, it is almost certainly not the
 /// one.
 const LATE_SIMILARITY: f32 = 0.97;
-/// To ask about a face in a screenshot without a name.
+/// Least similarity worth noting down for a face without a name.
 const NAMELESS_SIMILARITY: f32 = 0.78;
 /// If the colours change less than this it is not a player but their icon in the player list or on
 /// the map.
@@ -60,86 +59,90 @@ impl Analyzer {
 
     /// Carries out a job with the screenshot in that file, taken at that time.
     pub fn look(&self, path: &Path, taken_at: SystemTime, job: Job) -> Outcome {
-        let sightings = Picture::open(path).map(|picture| self.sightings(&picture, taken_at, &job)).unwrap_or_default();
-        Outcome { job, sightings }
+        let mut outcome = Outcome { job, ..Outcome::default() };
+        if let Some(picture) = Picture::open(path) {
+            self.fill(&mut outcome, &picture, taken_at);
+        }
+        outcome
     }
 
-    fn sightings(&self, picture: &Picture, taken_at: SystemTime, job: &Job) -> Vec<Sighting> {
-        let by_name = |person: &String, place: Hit, propose: bool| {
-            let known_ids = job.skins.get(person).map(Vec::as_slice).unwrap_or_default();
-            let skin = face_is_visible(&place)
-                .then(|| {
-                    let known = self.known_skin(picture, &place, known_ids);
-                    let similarity = known.as_ref().map_or(0.0, |s| s.1);
-                    // Many people touch up their skin: a very similar one may fit even better.
-                    let fresh = (propose && similarity < FULL_SIMILARITY)
-                        .then(|| self.new_skin(picture, &place, taken_at))
-                        .flatten()
-                        .filter(|s| s.1 > similarity + IMPROVEMENT);
-                    fresh.or(known)
-                })
-                .flatten();
-            Sighting {
-                person: person.clone(),
-                via: Via::Name,
-                place,
-                similarity: skin.as_ref().map_or(0.0, |s| s.1),
-                skin: skin.map(|s| s.0),
-                compared: known_ids.len(),
-                answer: None,
-            }
+    fn fill(&self, outcome: &mut Outcome, picture: &Picture, taken_at: SystemTime) {
+        let tag = |r: Reading, searched: bool| NameTag {
+            // Without its box it is probably not a name: not worth looking below.
+            skin: (r.certainty > Certainty::Unframed && face_is_visible(&r.place))
+                .then(|| self.worn_below(picture, &r.place, taken_at))
+                .flatten(),
+            text: r.text,
+            certainty: r.certainty,
+            place: r.place,
+            searched,
         };
-        let mut sightings: Vec<Sighting> = job.recheck.iter().map(|(p, place)| by_name(p, *place, false)).collect();
-        if job.names.is_empty() && job.faces.is_empty() {
-            return sightings;
+        if outcome.job.read {
+            if let Some(font) = &self.font {
+                let readings = reader::read(&picture.brightness(), font);
+                outcome.names.extend(readings.into_iter().map(|r| tag(r, false)));
+            }
+            let named = |w: &WornSkin| outcome.names.iter().any(|t| t.skin.as_ref().is_some_and(|s| s.id == w.id));
+            outcome.middle = self.worn_in_the_middle(picture, taken_at).filter(|w| !named(w));
+        }
+        let (below, anywhere): (Vec<&FaceJob>, _) = outcome.job.faces.iter().partition(|f| f.below.is_some());
+        for (f, place) in below.into_iter().filter_map(|f| Some((f, f.below?))) {
+            outcome.worn.extend(self.wears(picture, &place, &f.skin).map(|w| (place, w)));
+        }
+        if outcome.job.names.is_empty() && anywhere.is_empty() {
+            return;
         }
         let mut searcher = Searcher::new(picture);
-        if let Some(font) = &self.font {
-            for person in &job.names {
-                let hits = searcher.above_heads(font, person);
-                sightings.extend(hits.into_iter().map(|place| by_name(person, place, true)));
+        if let Some(font) = self.font.as_ref().filter(|_| !outcome.job.names.is_empty()) {
+            let brightness = picture.brightness();
+            for name in &outcome.job.names {
+                let hits = searcher.above_heads(font, name);
+                let readings = hits.into_iter().filter_map(|place| reader::judge(&brightness, font, name, place));
+                outcome.names.extend(readings.map(|r| tag(r, true)));
             }
         }
-        for (person, id) in &job.faces {
-            let Some(face) = self.face(id).filter(Face::has_detail) else { continue };
+        for f in anywhere {
+            let Some(face) = self.face(&f.skin).filter(Face::has_detail) else { continue };
             let good = |a: &FaceHit| a.similarity >= NAMELESS_SIMILARITY && a.difference >= UNLIT;
-            let Some(a) = searcher.face(picture, &face).filter(good) else { continue };
-            sightings.push(Sighting {
-                person: person.clone(),
-                via: Via::Face,
-                place: Hit { similarity: a.similarity, ..a.place },
-                skin: Some(id.clone()),
-                similarity: a.similarity,
-                compared: 0,
-                answer: None,
+            let Some(hit) = searcher.face(picture, &face).filter(good) else { continue };
+            outcome.lookalikes.push(Lookalike {
+                player: f.player.clone(),
+                skin: WornSkin { id: f.skin.clone(), similarity: hit.similarity },
+                place: Hit { similarity: hit.similarity, ..hit.place },
             });
         }
-        sightings
     }
 
-    /// Which of their known skins is worn by whoever has that name above.
-    fn known_skin(&self, picture: &Picture, place: &Hit, known_ids: &[String]) -> Option<(String, f32)> {
-        let mut theirs = SkinIndex::default();
-        for id in known_ids {
-            if let Some(face) = self.face(id) {
-                theirs.add(id.into(), face);
-            }
-        }
-        let c = theirs.recognize(picture, place).filter(|c| c.similarity >= KNOWN_SIMILARITY)?;
-        Some((theirs.skins[c.skin].file.to_string_lossy().into_owned(), c.similarity))
+    /// Whether whoever has that name above wears that skin.
+    fn wears(&self, picture: &Picture, place: &Hit, id: &str) -> Option<WornSkin> {
+        let mut only = SkinIndex::default();
+        only.add(id.into(), self.face(id)?);
+        let found = only.recognize(picture, place).filter(|c| c.similarity >= KNOWN_SIMILARITY)?;
+        Some(WornSkin { id: id.into(), similarity: found.similarity })
     }
 
-    /// The skin they wear, out of all the ones the game has seen on this computer.
-    fn new_skin(&self, picture: &Picture, place: &Hit, taken_at: SystemTime) -> Option<(String, f32)> {
-        let c = self.index.recognize(picture, place)?;
+    /// The skin worn by whoever has that name above, out of all the ones the game has seen on this
+    /// computer.
+    fn worn_below(&self, picture: &Picture, place: &Hit, taken_at: SystemTime) -> Option<WornSkin> {
+        self.trust(picture, place, self.index.recognize(picture, place)?, taken_at)
+    }
+
+    fn worn_in_the_middle(&self, picture: &Picture, taken_at: SystemTime) -> Option<WornSkin> {
+        let (found, place) = self.index.recognize_middle(picture)?;
+        let face = &self.index.skins[found.skin].face;
+        let lit = recoloring(picture, face, &place, &found.pose) >= UNLIT;
+        self.trust(picture, &place, found, taken_at).filter(|_| lit)
+    }
+
+    /// Keeps a skin only if there is hardly any doubt, and then copies it to the album.
+    fn trust(&self, picture: &Picture, place: &Hit, c: SkinMatch, taken_at: SystemTime) -> Option<WornSkin> {
         let file = &self.index.skins[c.skin].file;
         let already_seen = self.index.seen_since(file).is_none_or(|t| t <= taken_at + Duration::from_secs(3600));
         let too_dark = look(picture, place, &c.pose, None).is_none_or(|v| brightness(&v) < MIN_BRIGHTNESS);
         if too_dark || !is_trustworthy(&c, already_seen) {
             return None;
         }
-        let id = store_skin(file, &self.skins).ok()?;
-        Some((id, c.similarity))
+        Some(WornSkin { id: store_skin(file, &self.skins).ok()?, similarity: c.similarity })
     }
 
     fn face(&self, id: &str) -> Option<Face> {
@@ -155,7 +158,7 @@ fn brightness(face: &FaceView) -> f32 {
     levels_sorted[levels_sorted.len() * 4 / 5]
 }
 
-/// Whether that skin is worth proposing.
+/// Whether that skin is surely the one worn.
 fn is_trustworthy(c: &SkinMatch, already_seen: bool) -> bool {
     let stands_out = c.similarity >= GOOD_SIMILARITY && c.similarity - c.runner_up >= LEAD;
     c.similarity >= LATE_SIMILARITY || already_seen && (c.similarity >= SURE_SIMILARITY || stands_out)
@@ -217,7 +220,7 @@ mod tests {
     }
 
     #[test]
-    fn only_proposes_skins_that_really_fit() {
+    fn only_believes_in_skins_that_really_fit() {
         let pose = crate::head::poses()[0];
         let trustworthy = |similarity, runner_up, already_seen| {
             is_trustworthy(&SkinMatch { skin: 0, similarity, runner_up, pose }, already_seen)

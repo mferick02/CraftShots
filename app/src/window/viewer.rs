@@ -40,6 +40,8 @@ pub enum Order {
     ShowInFolder,
     /// The player whose screenshots are being viewed is not in this one.
     NotPresent,
+    /// Open the page of a player who is in the screenshot.
+    OpenPlayer(String),
 }
 
 impl Viewer {
@@ -68,7 +70,14 @@ impl Viewer {
         true
     }
 
-    pub fn show(&mut self, ui: &mut Ui, screenshots: &[Screenshot], images: &mut Images) -> Option<Order> {
+    /// `players` are the ones in the visible screenshot.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        screenshots: &[Screenshot],
+        players: &[String],
+        images: &mut Images,
+    ) -> Option<Order> {
         ui.set_style(ui.ctx().style_of(Theme::Dark));
         let is_complete = is_fullscreen(ui.ctx());
         let mut order = self.keyboard(ui, screenshots);
@@ -124,6 +133,12 @@ impl Viewer {
         }
         if self.index + 1 < screenshots.len() && arrow(ui, area, Align::Max) {
             self.go_to(self.index + 1, screenshots);
+        }
+        // They are those of the screenshot that was visible, not of the one just moved to.
+        if screenshots[self.index].path == screenshot.path
+            && let Some(player) = player_chips(ui, area, players)
+        {
+            order = Some(Order::OpenPlayer(player));
         }
         order = self.bar(ui, bar, area, screenshot, screenshots.len(), list.as_ref()).or(order);
         order
@@ -312,6 +327,35 @@ fn fitted(area: Rect, image: &FullImage) -> Vec2 {
 fn limit_offset(offset: Vec2, image: Vec2, area: Vec2) -> Vec2 {
     let excess = ((image - area) / 2.0).max(Vec2::ZERO);
     offset.clamp(-excess, excess)
+}
+
+/// The names of whoever is in the screenshot, over its bottom edge. Returns the one clicked.
+fn player_chips(ui: &mut Ui, area: Rect, players: &[String]) -> Option<String> {
+    /// In a crowd, the most frequent ones: they come first.
+    const MOST: usize = 12;
+    const HEIGHT: f32 = 28.0;
+    let mut clicked = None;
+    let mut corner = pos2(area.left() + 16.0, area.bottom() - 16.0 - HEIGHT);
+    for name in players.iter().take(MOST) {
+        let text = ui.painter().layout_no_wrap(name.clone(), FontId::proportional(13.5), Color32::WHITE);
+        let size = vec2(text.size().x + 24.0, HEIGHT);
+        if corner.x + size.x > area.right() - 16.0 && corner.x > area.left() + 16.0 {
+            corner = pos2(area.left() + 16.0, corner.y - HEIGHT - 6.0);
+        }
+        let rect = Rect::from_min_size(corner, size);
+        let response = ui.interact(rect, ui.scope_id().with(("player", name)), Sense::click());
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+        let hovered = response.hovered() || response.has_focus();
+        let fill = Color32::from_black_alpha(if hovered { 220 } else { 150 });
+        ui.painter().rect_filled(rect, CornerRadius::same(14), fill);
+        ui.painter().galley(rect.center() - text.size() / 2.0, text, Color32::WHITE);
+        let hint = format!("All the screenshots with {name}");
+        if response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(hint).clicked() {
+            clicked = Some(name.clone());
+        }
+        corner.x += size.x + 6.0;
+    }
+    clicked
 }
 
 /// Round button to change screenshot, on the left or right edge.
