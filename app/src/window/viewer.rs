@@ -239,7 +239,7 @@ impl Viewer {
         let mut next_glint = f64::INFINITY;
         for (i, mark) in marks.iter().enumerate() {
             let rect = framed(image_at, image.original, &mark.area);
-            if !rect.intersects(area) {
+            if !rect.is_positive() || !rect.intersects(area) {
                 continue;
             }
             // Only pointing at it counts: clicks and drags are still for the image.
@@ -490,13 +490,17 @@ fn clipped(mut shape: Vec<Pos2>, inside: &[Pos2]) -> Vec<Pos2> {
     shape
 }
 
-/// Where on the screen the frame around a text of the image goes: a little apart from the letters,
-/// more so the larger they are.
+/// Where on the screen the box over a text of the image goes: a little apart from the letters,
+/// more so the larger they are, and never past the edges of the image.
 fn framed(image_at: Rect, original: [u32; 2], area: &Area) -> Rect {
     let scale = image_at.width() / original[0].max(1) as f32;
     let text = Rect::from_min_size(image_at.min + vec2(area.x, area.y) * scale, vec2(area.width, area.height) * scale);
-    // Letters are eight pixels of the font tall: one of them, and a bit more for the small ones.
-    text.expand(text.height() / 8.0 + 3.0)
+    // A text is eight rows of the font tall, and letters stand on the seventh: only a few reach
+    // the last one. A row and a bit apart to the sides and above, and just the bit below, leaves
+    // the name in the middle.
+    let (row, bit) = (text.height() / 8.0, 3.0);
+    let apart = Rect::from_min_max(text.min - Vec2::splat(row + bit), text.max + vec2(row + bit, bit));
+    apart.intersect(image_at)
 }
 
 /// Keeps the image from leaving the edges: it only moves along the side on which it does not fit.
@@ -581,11 +585,15 @@ mod tests {
         let image_at = Rect::from_min_size(pos2(100.0, 50.0), vec2(960.0, 540.0));
         let area = Area { x: 200.0, y: 400.0, width: 120.0, height: 32.0 };
         let frame = framed(image_at, [1920, 1080], &area);
-        assert_eq!(frame, Rect::from_min_max(pos2(195.0, 245.0), pos2(265.0, 271.0)));
+        assert_eq!(frame, Rect::from_min_max(pos2(195.0, 245.0), pos2(265.0, 269.0)));
         // Zoomed in four times and moved: it grows and moves with it.
         let closer = Rect::from_min_size(pos2(-500.0, -300.0), vec2(3840.0, 2160.0));
         let frame = framed(closer, [1920, 1080], &area);
-        assert_eq!((frame.min, frame.size()), (pos2(-111.0, 489.0), vec2(262.0, 86.0)));
+        assert_eq!((frame.min, frame.size()), (pos2(-111.0, 489.0), vec2(262.0, 78.0)));
+        // A name that goes past the edge of the screenshot: its box ends with the image.
+        let leaving = Area { x: -40.0, ..area };
+        let frame = framed(image_at, [1920, 1080], &leaving);
+        assert_eq!((frame.left(), frame.right()), (100.0, 145.0));
     }
 
     #[test]

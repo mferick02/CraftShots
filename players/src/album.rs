@@ -65,6 +65,15 @@ pub struct Area {
     pub height: f32,
 }
 
+impl Area {
+    pub fn overlaps(&self, other: &Area) -> bool {
+        let apart = |from: f32, size: f32, other_from: f32, other_size: f32| {
+            from + size <= other_from || other_from + other_size <= from
+        };
+        !apart(self.x, self.width, other.x, other.width) && !apart(self.y, self.height, other.y, other.height)
+    }
+}
+
 impl From<Reading> for NameTag {
     fn from(r: Reading) -> NameTag {
         // A tenth of a pixel is more than enough, and it keeps the file short.

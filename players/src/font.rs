@@ -95,6 +95,13 @@ impl Font {
         (33..127u8).map(char::from).map(glyph).filter(|g| g.2 > 0)
     }
 
+    /// How many pixels of the font a text takes, up to where the next letter would start. `None` if
+    /// some character is not in the font.
+    pub fn advance(&self, text: &str) -> Option<usize> {
+        let step = |c: char| self.widths.get(c as usize).filter(|width| **width > 0).map(|w| *w as usize + 1);
+        text.chars().map(step).sum()
+    }
+
     /// Writes a text on one line. `None` if some character is not in the font.
     pub fn render(&self, text: &str) -> Option<Bitmap> {
         let characters: Vec<usize> = text.chars().map(|c| c as usize).collect();
@@ -147,5 +154,6 @@ pub mod tests {
         assert!((0..HEIGHT).all(|y| !d.pixels[y * 11 + 5]), "there is a gap between letters");
         assert!(font.render("ñ").is_none());
         assert!(font.render("").is_none());
+        assert_eq!((font.advance("ab"), font.advance(""), font.advance("ñ")), (Some(12), Some(0), None));
     }
 }

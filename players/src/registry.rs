@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
 use crate::album::{Album, Area, NameTag, ScanRecord};
+use crate::font::{Font, HEIGHT};
 use crate::logs::KnownPlayers;
 use crate::reader::Certainty;
 
@@ -36,7 +37,8 @@ pub struct Player {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mark {
     pub player: String,
-    /// Where the name is, in pixels of the screenshot.
+    /// Where the whole name is, in pixels of the screenshot, even if only a part of it was read:
+    /// it may go under whatever covers it, or past the edge of the screenshot.
     pub area: Area,
 }
 
@@ -62,8 +64,14 @@ struct Resolver<'a> {
 }
 
 impl Registry {
-    /// `screenshots` are the ones that exist now, with the time each one was taken.
-    pub fn build(album: &Album, known: &KnownPlayers, screenshots: &[(&str, SystemTime)]) -> Registry {
+    /// `screenshots` are the ones that exist now, with the time each one was taken. With the font
+    /// of the game, the place of a name that was only read in part is worked out in full.
+    pub fn build(
+        album: &Album,
+        known: &KnownPlayers,
+        screenshots: &[(&str, SystemTime)],
+        font: Option<&Font>,
+    ) -> Registry {
         let sessions = sessions(screenshots);
         let scans = || screenshots.iter().filter_map(|(name, _)| album.screenshots.get_key_value(*name));
         let resolver = Resolver::new(album, known, &sessions, scans());
@@ -71,13 +79,24 @@ impl Registry {
         let mut drafts: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         let mut marks: HashMap<String, Vec<Mark>> = HashMap::new();
         for (screenshot, scan) in scans() {
+            // Each mark with how much was read of it: of two parts of one name, the longer stays.
+            let mut found: Vec<(Mark, (usize, f32))> = Vec::new();
             for tag in &scan.names {
                 let Some(name) = resolver.resolve(tag, sessions[screenshot.as_str()]) else { continue };
                 if album.corrections.get(name).is_some_and(|c| c.not_in.contains(screenshot)) {
                     continue;
                 }
                 drafts.entry(name).or_default().insert(screenshot);
-                marks.entry(screenshot.clone()).or_default().push(Mark { player: name.into(), area: tag.area });
+                let area = font.and_then(|font| whole(tag, name, font)).unwrap_or(tag.area);
+                let (mark, read) = (Mark { player: name.into(), area }, (tag.text.len(), tag.similarity));
+                match found.iter_mut().find(|(m, _)| m.player == mark.player && m.area.overlaps(&mark.area)) {
+                    Some(same) if read > same.1 => *same = (mark, read),
+                    Some(_) => {}
+                    None => found.push((mark, read)),
+                }
+            }
+            if !found.is_empty() {
+                marks.insert(screenshot.clone(), found.into_iter().map(|(mark, _)| mark).collect());
             }
         }
         let player = |(name, screenshots): (&str, BTreeSet<&str>)| {
@@ -224,6 +243,56 @@ fn mistakes(part: &str, whole: &str) -> usize {
     row.into_iter().min().unwrap_or(0)
 }
 
+/// Where the whole name of a player is, going by the part of it that was read: the rest is laid
+/// out to both sides with the widths of the font. `None` if it was read whole, or if no letter of
+/// what was read tells where it goes in the name.
+fn whole(tag: &NameTag, name: &str, font: &Font) -> Option<Area> {
+    if tag.text == name {
+        return None;
+    }
+    let (in_text, in_name) = shared_letter(&tag.text, name)?;
+    let scale = tag.area.height / HEIGHT as f32;
+    let (before, before_in_name) = (font.advance(tag.text.get(..in_text)?)?, font.advance(name.get(..in_name)?)?);
+    let x = tag.area.x + (before as f32 - before_in_name as f32) * scale;
+    // The last letter has no gap after it.
+    let width = font.advance(name)?.saturating_sub(1) as f32 * scale;
+    Some(Area { x, width, ..tag.area })
+}
+
+/// The first letter of `part` that is where it should be in `whole`, when `part` is laid over it
+/// with the fewest changes: its position in each of them.
+fn shared_letter(part: &str, whole: &str) -> Option<(usize, usize)> {
+    let (part, whole) = (part.as_bytes(), whole.as_bytes());
+    let same = |i: usize, j: usize| part[i - 1] == whole[j - 1];
+    // Fewest changes for the first `i` letters of `part` to end at letter `j` of `whole`.
+    let mut cost = vec![vec![0; whole.len() + 1]; part.len() + 1];
+    for i in 1..=part.len() {
+        cost[i][0] = i;
+        for j in 1..=whole.len() {
+            let changed = cost[i - 1][j - 1] + !same(i, j) as usize;
+            cost[i][j] = changed.min(cost[i - 1][j] + 1).min(cost[i][j - 1] + 1);
+        }
+    }
+    // Back from where it ends best to its first letter, noting each one that fits.
+    let (mut i, mut j) = (part.len(), (0..=whole.len()).min_by_key(|j| cost[part.len()][*j])?);
+    let mut first = None;
+    while i > 0 {
+        if j > 0 && cost[i][j] == cost[i - 1][j - 1] + !same(i, j) as usize {
+            if same(i, j) {
+                first = Some((i - 1, j - 1));
+            }
+            (i, j) = (i - 1, j - 1);
+        } else if cost[i][j] == cost[i - 1][j] + 1 {
+            // A letter that was read and is not in the name.
+            i -= 1;
+        } else {
+            // A letter of the name that was not read.
+            j -= 1;
+        }
+    }
+    first
+}
+
 /// The session each screenshot belongs to.
 fn sessions<'a>(screenshots: &[(&'a str, SystemTime)]) -> HashMap<&'a str, usize> {
     let mut order: Vec<_> = screenshots.iter().collect();
@@ -251,11 +320,50 @@ mod tests {
     }
 
     fn build(album: &Album, screenshots: &[(&str, SystemTime)]) -> Registry {
-        Registry::build(album, &KnownPlayers::default(), screenshots)
+        Registry::build(album, &KnownPlayers::default(), screenshots, None)
     }
 
     fn names(r: &Registry) -> Vec<(&str, usize)> {
         r.players.iter().map(|p| (p.name.as_str(), p.screenshots.len())).collect()
+    }
+
+    #[test]
+    fn a_part_of_a_name_marks_the_whole_of_it() {
+        // Letters three pixels per pixel of the font, each six of those apart: 18 from one to the next.
+        let font = crate::font::tests::made_up();
+        let cut = |text: &str, letters_in: f32| {
+            NameTag { certainty: Certainty::Cut, ..tag(text, 100.0 + 18.0 * letters_in, 0.9) }
+        };
+        let mut album = Album::default();
+        album.record("1", vec![tag("Christopher", 100.0, 0.95)]);
+        album.record("2", vec![cut("stopher", 4.0)]);
+        album.record("3", vec![cut("Chris", 0.0), cut("opher", 6.0), tag("Christopher", 100.0 + 400.0, 0.95)]);
+        // Read with a letter too many at the start and a wrong one after it.
+        album.record("4", vec![cut("xriztopher", 1.0)]);
+        let shots = [("1", at(0)), ("2", at(60)), ("3", at(120)), ("4", at(180))];
+        let places = |r: &Registry, shot| r.marks(shot).iter().map(|m| (m.area.x, m.area.width)).collect::<Vec<_>>();
+        let whole = (11.0 * 6.0 - 1.0) * 3.0;
+
+        let r = Registry::build(&album, &KnownPlayers::default(), &shots, Some(&font));
+        assert_eq!(names(&r), [("Christopher", 4)]);
+        assert_eq!(places(&r, "2"), [(100.0, whole)], "the letters that were not read count too");
+        // The one further right was read whole: it stays as it was read.
+        assert_eq!(places(&r, "3"), [(100.0, whole), (500.0, 198.0)], "two parts of it are one name");
+        assert_eq!(places(&r, "4"), [(100.0, whole)], "it goes by the first letter that fits");
+        assert_eq!(r.marks("2")[0].area.height, 24.0);
+
+        // Without the font there is no telling how wide the rest is.
+        let r = build(&album, &shots);
+        assert_eq!(places(&r, "2"), [(172.0, 126.0)]);
+    }
+
+    #[test]
+    fn a_part_is_placed_by_a_letter_it_shares_with_the_name() {
+        assert_eq!(shared_letter("bono", "anonobono"), Some((0, 5)));
+        assert_eq!(shared_letter("anonoboro", "anonobono"), Some((0, 0)));
+        assert_eq!(shared_letter("_Christop", "Christopher"), Some((1, 0)), "a letter too many at the start");
+        assert_eq!(shared_letter("Chrstoph", "Christopher_12"), Some((0, 0)), "one missing in the middle");
+        assert_eq!(shared_letter("xyz", "Anna"), None);
     }
 
     #[test]
@@ -343,7 +451,7 @@ mod tests {
         let shots = [("1", at(0)), ("2", at(9))];
         assert!(build(&album, &shots).players.is_empty());
         let known = KnownPlayers { players: HashSet::from(["Anna".to_string()]), ..KnownPlayers::default() };
-        assert_eq!(names(&Registry::build(&album, &known, &shots)), [("Anna", 2)], "she is in the logs");
+        assert_eq!(names(&Registry::build(&album, &known, &shots, None)), [("Anna", 2)], "she is in the logs");
         album.record("3", vec![tag("Anna", 0.0, 0.9)]);
         let shots = [("1", at(0)), ("2", at(9)), ("3", at(20))];
         assert_eq!(names(&build(&album, &shots)), [("Anna", 3)], "she was read in full somewhere else");

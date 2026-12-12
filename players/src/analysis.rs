@@ -24,6 +24,11 @@ impl Analyzer {
         self.font.is_some()
     }
 
+    /// The font of the game, which also says how much room a name takes.
+    pub fn font(&self) -> Option<&Font> {
+        self.font.as_ref()
+    }
+
     /// The names floating in the screenshot of that file, each with its place.
     pub fn look(&self, path: &Path) -> Vec<NameTag> {
         let (Some(font), Some(picture)) = (&self.font, Picture::open(path)) else { return Vec::new() };

@@ -40,6 +40,8 @@ struct BoardData {
     screenshots: Vec<(String, SystemTime)>,
     paths: HashMap<String, PathBuf>,
     known_players: KnownPlayers,
+    /// What reads the screenshots, once it is ready: its font says how much room a name takes.
+    analyzer: Option<Arc<Analyzer>>,
     phase: Phase,
     /// Screenshots that are yet to be read.
     queue: VecDeque<String>,
@@ -184,7 +186,8 @@ impl BoardData {
     }
 
     fn registry(&self) -> Registry {
-        Registry::build(&self.album, &self.known_players, &self.list())
+        let font = self.analyzer.as_deref().and_then(Analyzer::font);
+        Registry::build(&self.album, &self.known_players, &self.list(), font)
     }
 
     /// The next screenshot to read, the newest first, with its file.
@@ -216,12 +219,13 @@ fn run_workers(board: &Board, env: &Environment, ctx: &egui::Context) {
             low_priority();
             KnownPlayers::read(&game_files)
         });
-        let analyzer = Analyzer::prepare(&game_files);
+        let analyzer = Arc::new(Analyzer::prepare(&game_files));
         (analyzer, known_players.join().unwrap_or_default())
     });
     {
         let mut d = lock(&board.data);
         d.known_players = known_players;
+        d.analyzer = Some(analyzer.clone());
         d.phase = if analyzer.can_read() { Phase::Scanning } else { Phase::NoFont };
         d.changed();
         ctx.request_repaint();

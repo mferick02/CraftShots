@@ -46,7 +46,7 @@ fn main() {
         album.save(&dir.join(FILE)).unwrap();
     }
     let t = Instant::now();
-    let registry = Registry::build(&album, &known, &list);
+    let registry = Registry::build(&album, &known, &list, analyzer.font());
     println!("{} players; put together in {} ms", registry.players.len(), t.elapsed().as_millis());
     for p in registry.players {
         println!("{:5}  {}", p.screenshots.len(), p.name);
