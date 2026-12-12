@@ -5,7 +5,7 @@ use std::sync::mpsc::channel;
 
 use egui::{Event, PointerButton, Pos2, RawInput, pos2};
 
-use craftshots_players::album::{Job, NameTag, Outcome, WornSkin};
+use craftshots_players::album::{Job, NameTag, Outcome};
 use craftshots_players::nametag::Hit;
 use craftshots_players::reader::Certainty;
 
@@ -278,14 +278,6 @@ fn every_screen_is_drawn() {
 
 // ───────────────────────── players ─────────────────────────
 
-/// A valid skin of a single colour, with some pattern on the face.
-fn test_skin(folder: &Path, name: &str, hue: u8) -> PathBuf {
-    let path = folder.join(name);
-    let skin = image::RgbaImage::from_fn(64, 64, |x, y| image::Rgba([hue, (x * 4) as u8, (y * 4) as u8, 255]));
-    skin.save(&path).unwrap();
-    path
-}
-
 impl Bench {
     /// Clicks the button with that text or label.
     fn press(&mut self, text: &str) {
@@ -306,17 +298,16 @@ impl Bench {
     }
 
     /// Notes down those names in a screenshot, as the analysis would do.
-    fn read_names(&mut self, screenshot: &str, names: &[(&str, Option<&str>)]) {
-        let tag = |(text, skin): &(&str, Option<&str>)| NameTag {
+    fn read_names(&mut self, screenshot: &str, names: &[&str]) {
+        let tag = |text: &&str| NameTag {
             text: text.to_string(),
             certainty: Certainty::Alone,
             place: Hit { similarity: 0.98, x: 10.0, y: 5.0, scale: 1.5, width: 10.0 },
-            skin: skin.map(|id| WornSkin { id: id.into(), similarity: 0.97 }),
             searched: false,
         };
         let job = Job { screenshot: screenshot.into(), read: true, ..Job::default() };
         let names = names.iter().map(tag).collect();
-        self.players().change(|album| album.record(Outcome { job, names, ..Outcome::default() }));
+        self.players().change(|album| album.record(Outcome { job, names }));
     }
 
     /// The names on the screen, in the order in which they are drawn.
@@ -331,8 +322,8 @@ impl Bench {
 #[test]
 fn everyone_found_is_listed_and_their_screenshots_open_in_the_viewer() {
     let mut b = Bench::new(&[A, B, C]);
-    b.read_names(A, &[("Anna_1", None)]);
-    b.read_names(B, &[("Bruno", None), ("Anna_1", None)]);
+    b.read_names(A, &["Anna_1"]);
+    b.read_names(B, &["Bruno", "Anna_1"]);
     b.read_names(C, &[]);
     b.app.tab = Tab::Players;
     assert_eq!(b.visible(&["Anna_1", "Bruno"]), ["Anna_1", "Bruno"], "the most frequent first");
@@ -358,7 +349,7 @@ fn everyone_found_is_listed_and_their_screenshots_open_in_the_viewer() {
 #[test]
 fn the_search_box_finds_a_player_and_enter_opens_them() {
     let mut b = Bench::new(&[A]);
-    b.read_names(A, &[("Anna", None), ("Joanna", None), ("Bruno", None)]);
+    b.read_names(A, &["Anna", "Joanna", "Bruno"]);
     b.app.tab = Tab::Players;
     b.press("Search players");
     b.typed("ANN");
@@ -373,7 +364,7 @@ fn the_search_box_finds_a_player_and_enter_opens_them() {
 #[test]
 fn the_viewer_says_who_is_there_and_takes_to_their_page() {
     let mut b = Bench::new(&[A, B]);
-    b.read_names(B, &[("Anna", None), ("Bruno", None)]);
+    b.read_names(B, &["Anna", "Bruno"]);
     b.app.open_viewer(0);
     assert_eq!(b.visible(&["Anna", "Bruno"]), ["Anna", "Bruno"]);
     b.press("Bruno");
@@ -384,7 +375,7 @@ fn the_viewer_says_who_is_there_and_takes_to_their_page() {
 #[test]
 fn a_hidden_player_comes_back_from_the_end_of_the_list() {
     let mut b = Bench::new(&[A]);
-    b.read_names(A, &[("Anna", None), ("Shop", None)]);
+    b.read_names(A, &["Anna", "Shop"]);
     b.app.tab = Tab::Players;
     b.press("Shop");
     b.press("Hide player");
@@ -396,25 +387,13 @@ fn a_hidden_player_comes_back_from_the_end_of_the_list() {
 }
 
 #[test]
-fn a_player_has_the_skins_found_and_the_ones_added_by_hand() {
+fn what_was_read_survives_closing_the_window() {
     let mut b = Bench::new(&[A]);
-    let folder = b.players().analysis.skins_folder();
-    let (found, mine) = (test_skin(b.tmp.path(), "a.png", 200), test_skin(b.tmp.path(), "b.png", 40));
-    let found = craftshots_players::analysis::store_skin(&found, &folder).unwrap();
-    b.read_names(A, &[("Anna", Some(&found))]);
-    b.players().add_skin("Anna", &mine).unwrap();
-    assert!(b.players().add_skin("Anna", &mine).unwrap_err().contains("already had"));
-    let screenshot = b.path(A);
-    let error = b.players().add_skin("Anna", &screenshot).unwrap_err();
-    assert!(error.contains("64×36") && error.contains("64×64"), "{error}");
-
-    // It survives closing the window.
+    b.read_names(A, &["Anna", "Shop"]);
+    b.players().change(|album| album.set_hidden("Shop", true));
     let mut fresh = Players::new(&b.ctx, Environment::default(), b.tmp.path().join("album"));
     fresh.set_screenshots(&b.app.screenshots);
     let registry = fresh.analysis.registry();
-    let skins = &registry.player("Anna").unwrap().skins;
-    assert_eq!(skins.iter().map(|s| s.by_hand).collect::<Vec<_>>(), [false, true]);
-    b.app.tab = Tab::Players;
-    b.app.players.open(Some("Anna".into()));
-    b.frame(vec![]);
+    assert_eq!(registry.players.len(), 1);
+    assert_eq!((registry.players[0].name.as_str(), &registry.hidden[..]), ("Anna", &["Shop".to_string()][..]));
 }

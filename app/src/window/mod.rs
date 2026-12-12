@@ -196,8 +196,6 @@ enum Action {
     ChooseDestination,
     ChooseInstance,
     ChooseImport,
-    /// Choose the skin file of that player.
-    ChooseSkin(String),
 }
 
 /// Short message at the bottom.
@@ -252,10 +250,9 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
         self.draw(ui);
         for action in std::mem::take(&mut self.actions) {
-            self.run(action, &ctx, frame);
+            self.run(action, frame);
         }
     }
 }
@@ -428,7 +425,7 @@ impl App {
 
     // ───────────────────────── what is asked for ─────────────────────────
 
-    fn run(&mut self, action: Action, ctx: &egui::Context, frame: &eframe::Frame) {
+    fn run(&mut self, action: Action, frame: &eframe::Frame) {
         let destination = self.state.destination.clone();
         let request = match action {
             Action::Request(request) => Some(request),
@@ -451,20 +448,6 @@ impl App {
                 .map(|destination| Request::Destination { destination }),
             Action::ChooseInstance => {
                 choose_folder(frame, "Choose the instance folder", "").map(|path| Request::Add { path })
-            }
-            Action::ChooseSkin(player) => {
-                let dialog = rfd::FileDialog::new()
-                    .set_title(format!("Choose the skin of {player}"))
-                    .add_filter("Minecraft skin (PNG)", &["png"])
-                    .set_parent(frame);
-                if let Some(file) = dialog.pick_file() {
-                    let (text, error) = match self.players.add_skin(&player, &file) {
-                        Ok(()) => (format!("Skin added to {player}"), false),
-                        Err(e) => (e, true),
-                    };
-                    self.announce(ctx, text, error, false);
-                }
-                None
             }
             Action::ChooseImport => {
                 choose_folder(frame, "Choose the folder with your screenshots", "").map(|path| Request::Check { path })
@@ -587,7 +570,7 @@ impl App {
                 }
             }
             Tab::Players => {
-                match self.players.show(ui, &self.screenshots, &mut self.images, &mut self.actions) {
+                match self.players.show(ui, &self.screenshots, &mut self.images) {
                     Some(TabRequest::View(i)) => self.open_player_viewer(i),
                     Some(TabRequest::Announce(text)) => self.announce(ui.ctx(), text, false, false),
                     None => {}

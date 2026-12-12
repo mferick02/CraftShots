@@ -1,5 +1,5 @@
-//! What Minecraft already has stored on the computer that helps to recognize players: its font, the
-//! skins it has seen and the game logs.
+//! What Minecraft already has stored on the computer that helps to recognize players: its font and
+//! the game logs.
 
 use std::path::{Path, PathBuf};
 
@@ -12,8 +12,6 @@ pub struct GameFiles {
     pub jars: Vec<PathBuf>,
     /// `assets` folders, with the texts of the game in every language.
     pub assets: Vec<PathBuf>,
-    /// `assets/skins` folders.
-    pub skins: Vec<PathBuf>,
     /// `logs` folders of each instance.
     pub logs: Vec<PathBuf>,
 }
@@ -22,11 +20,7 @@ impl GameFiles {
     pub fn search(env: &Environment) -> GameFiles {
         let mut r = GameFiles::default();
         for root in roots(env) {
-            let assets = root.join("assets");
-            if assets.join("skins").is_dir() {
-                r.skins.push(assets.join("skins"));
-            }
-            r.assets.push(assets);
+            r.assets.push(root.join("assets"));
             for (dir, sub) in [("versions", ""), ("libraries/com/mojang/minecraft", "client")] {
                 for version in folders_in(&root.join(dir)) {
                     let jars = files_in(&version).filter(|p| {

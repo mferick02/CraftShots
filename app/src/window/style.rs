@@ -34,7 +34,6 @@ pub mod icon {
     pub const ZOOM_OUT: &str = "\u{E71F}";
     pub const PHOTO: &str = "\u{E91B}";
     pub const WARNING: &str = "\u{E783}";
-    pub const ADD: &str = "\u{E710}";
 }
 
 struct Palette {

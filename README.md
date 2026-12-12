@@ -50,33 +50,23 @@ your screenshots and lists every player it finds, even those who show up only
 once, with the most frequent ones first. The search box finds any of them by
 name, and the page of each one has all their screenshots.
 
-1. **By the name above their head.** It reads it with the game's own font, so it
-   works with Minecraft's normal font and not with packs that change it. A name
-   partly covered by something is joined to whoever was around at that time.
-2. **By their skin.** Below that name it looks at the face and searches for it
-   among the skins the game already stored on your computer. Every skin that is
-   recognized is added to that player, so each one can have as many as they have
-   worn.
-3. **By their face, without a name.** With the skins seen below their name at
-   least twice, it also searches the screenshots taken around the same time in
-   which the name cannot be read.
-4. **Yourself.** The game never draws your own name, so you are recognized by
-   your face in the third person view. Your name comes from the game logs, which
-   also tell the accounts apart if several people play on the same computer.
+It reads the names with the game's own font, so it works with Minecraft's normal
+font and not with packs that change it. A name partly covered by something is
+joined to whoever was around at that time, and whoever was around is searched
+for again in the screenshots where their name is hard to make out.
 
 If something is wrong: **Hide player** takes off the list a name that was not a
-player (a sign, a pet), the cross on a skin removes it from that player, and in
-the viewer, opened from a player, **… isn't here** takes that screenshot out of
-theirs. **Add skin…** is for skins the game no longer keeps: choose the PNG
-(64×64). In the viewer, the names over the bottom edge are the players in that
-screenshot; click one to see all of theirs.
+player (a sign, a pet), and in the viewer, opened from a player, **… isn't
+here** takes that screenshot out of theirs. In the viewer, the names over the
+bottom edge are the players in that screenshot; click one to see all of theirs.
 
 Limits: a name that is always partly covered is not listed, because there is no
-telling who it is. With a helmet or from behind the skin is not recognized (the
-name is), and neither is a skin with an almost plain face, because it looks like
-any other. The first time it takes a good while with many screenshots; it runs
-in the background, with low priority and only while the window is open, and it
-carries on where it left off. No screenshot leaves your computer.
+telling who it is, and the game never draws your own name, so you are not in the
+list. The first time it takes a while with many screenshots; it runs in the
+background, with low priority and only while the window is open, and it carries
+on where it left off. No screenshot leaves your computer.
+
+Recognizing players by their skin lives in the `skins` branch for now.
 
 ## How it finds the instances
 

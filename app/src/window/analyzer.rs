@@ -25,7 +25,7 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(10);
 /// What the analysis is doing.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Phase {
-    /// Reading the font, the skins and the logs the game has stored.
+    /// Reading the font and the logs the game has stored.
     #[default]
     Preparing,
     Scanning,
@@ -76,16 +76,12 @@ pub struct Analysis {
 }
 
 impl Analysis {
-    /// `dir` is the folder where the album and the skins are kept.
+    /// `dir` is the folder where the album is kept.
     pub fn new(ctx: &egui::Context, env: Environment, dir: PathBuf) -> Analysis {
         let album = Album::load(&dir.join(album::FILE));
         let data = BoardData { album, version: 1, ..BoardData::default() };
         let board = Arc::new(Board { data: Mutex::new(data), wake: Condvar::new(), dir });
         Analysis { board, env, ctx: ctx.clone() }
-    }
-
-    pub fn skins_folder(&self) -> PathBuf {
-        self.board.dir.join(album::SKINS_FOLDER)
     }
 
     pub fn version(&self) -> u64 {
@@ -164,7 +160,7 @@ impl Board {
     }
 
     /// Waits until there is a screenshot to look at. `None` if it is time to finish.
-    fn next_job(&self) -> Option<(Job, PathBuf, SystemTime)> {
+    fn next_job(&self) -> Option<(Job, PathBuf)> {
         let mut d = lock(&self.data);
         loop {
             if d.close {
@@ -201,16 +197,15 @@ impl BoardData {
 
     /// The next screenshot to look at. What is worth looking for depends on what was found in the
     /// others, so it is only thought over when everything planned is done.
-    fn next(&mut self) -> Option<(Job, PathBuf, SystemTime)> {
+    fn next(&mut self) -> Option<(Job, PathBuf)> {
         if self.queue.is_empty() && self.in_progress == 0 && self.planned != self.version {
             self.queue = self.registry().jobs(&self.album, &self.list()).into();
             self.planned = self.version;
         }
         let job = self.queue.pop_front()?;
-        let taken_at = self.screenshots.iter().find(|(name, _)| *name == job.screenshot)?.1;
         let path = self.paths.get(&job.screenshot)?.clone();
         self.in_progress += 1;
-        Some((job, path, taken_at))
+        Some((job, path))
     }
 
     fn record(&mut self, outcome: Outcome) {
@@ -229,7 +224,7 @@ fn run_workers(board: &Board, env: &Environment, ctx: &egui::Context) {
             low_priority();
             KnownPlayers::read(&game_files)
         });
-        let analyzer = Analyzer::prepare(&game_files, &board.dir);
+        let analyzer = Analyzer::prepare(&game_files);
         (analyzer, known_players.join().unwrap_or_default())
     });
     {
@@ -249,10 +244,10 @@ fn run_workers(board: &Board, env: &Environment, ctx: &egui::Context) {
         for _ in 0..threads {
             s.spawn(|| {
                 low_priority();
-                while let Some((job, path, taken_at)) = board.next_job() {
+                while let Some((job, path)) = board.next_job() {
                     let duplicate = job.clone();
                     // One odd screenshot must not stop the analysis of the rest.
-                    let outcome = catch_unwind(AssertUnwindSafe(|| analyzer.look(&path, taken_at, job)))
+                    let outcome = catch_unwind(AssertUnwindSafe(|| analyzer.look(&path, job)))
                         .unwrap_or_else(|_| Outcome { job: duplicate, ..Outcome::default() });
                     let mut d = lock(&board.data);
                     d.record(outcome);
@@ -305,8 +300,7 @@ mod tests {
         let second = d.next().unwrap().0;
         assert_eq!((first.screenshot.as_str(), second.screenshot.as_str()), ("c", "b"), "no two threads on the same");
         let place = Hit { similarity: 0.99, x: 1.0, y: 1.0, scale: 3.0, width: 20.0 };
-        let anna =
-            NameTag { text: "Anna".into(), certainty: Certainty::Alone, place, skin: None, searched: false };
+        let anna = NameTag { text: "Anna".into(), certainty: Certainty::Alone, place, searched: false };
         d.record(Outcome { job: first, names: vec![anna], ..Outcome::default() });
         let third = d.next().unwrap().0;
         assert!(third.read && d.next().is_none(), "the others are still busy: nothing new is planned yet");

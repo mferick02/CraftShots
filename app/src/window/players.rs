@@ -1,44 +1,31 @@
 //! The “Players” tab: everyone found in the screenshots, from the most to the least frequent.
 //!
-//! It has two screens: the list, with a search box, and the page of one player, with their skins
-//! and their screenshots. Nothing is asked: everything comes from what was read. What is wrong can
-//! be removed.
+//! It has two screens: the list, with a search box, and the page of one player, with their
+//! screenshots. Nothing is asked: everything comes from what was read. What is wrong can be
+//! removed.
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use craftshots_core::{Environment, Screenshot};
 use craftshots_players::album::Album;
-use craftshots_players::analysis::store_skin;
 use craftshots_players::registry::{Player, Registry};
 use eframe::egui;
-use egui::epaint::RectShape;
 use egui::{
-    Align, Align2, Color32, ColorImage, CornerRadius, CursorIcon, FontId, Key, Layout, Rect, RichText, Role, Sense,
-    Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2, WidgetInfo, pos2, vec2,
+    Align, Align2, CornerRadius, CursorIcon, FontId, Key, Layout, Rect, RichText, Role, Sense, Stroke, StrokeKind, Ui,
+    Vec2, WidgetInfo, pos2, vec2,
 };
-use image::RgbaImage;
 
 use crate::common::{number, screenshots as count_text};
-use super::Action;
 use super::analyzer::{Analysis, Phase, Progress};
 use super::gallery::Gallery;
 use super::images::Images;
 use super::style::{self, MARGIN, bold, column, dim, icon};
 
-const RADIUS: CornerRadius = CornerRadius::same(8);
 /// While screenshots are being looked at, the list changes at most this often.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const CARD_HEIGHT: f32 = 92.0;
 const CARD_GAP: f32 = 12.0;
-
-/// The face and the body of a skin, ready to be drawn.
-#[derive(Clone)]
-struct Portrait {
-    face: TextureHandle,
-    body: TextureHandle,
-}
 
 pub struct Players {
     pub analysis: Analysis,
@@ -53,7 +40,6 @@ pub struct Players {
     /// Their screenshots.
     pub screenshots: Vec<Screenshot>,
     pub gallery: Gallery,
-    portraits: HashMap<String, Option<Portrait>>,
     show_hidden: bool,
 }
 
@@ -75,7 +61,6 @@ impl Players {
             opened: None,
             screenshots: Vec::new(),
             gallery: Gallery::default(),
-            portraits: HashMap::new(),
             show_hidden: false,
         }
     }
@@ -129,15 +114,6 @@ impl Players {
         present.map(|p| p.name.clone()).collect()
     }
 
-    /// Adds to that player the skin in a file.
-    pub fn add_skin(&mut self, player: &str, file: &Path) -> Result<(), String> {
-        let id = store_skin(file, &self.analysis.skins_folder())
-            .map_err(|e| format!("That is not a Minecraft skin: {e}."))?;
-        let mut is_new = false;
-        self.change(|album| is_new = album.add_skin(player, &id));
-        if is_new { Ok(()) } else { Err(format!("{player} already had that skin.")) }
-    }
-
     /// That player is not in that screenshot.
     pub fn remove_screenshot(&mut self, screenshot: &str) {
         if let Some(player) = self.opened.clone() {
@@ -152,11 +128,10 @@ impl Players {
         ui: &mut Ui,
         all: &[Screenshot],
         images: &mut Images,
-        actions: &mut Vec<Action>,
     ) -> Option<TabRequest> {
         self.refresh(all);
         match self.opened.clone() {
-            Some(player) => self.page(ui, &player, images, actions),
+            Some(player) => self.page(ui, &player, images),
             None => {
                 self.list(ui, all.len());
                 None
@@ -237,7 +212,7 @@ impl Players {
     /// How much is left to look at.
     fn progress(&self, ui: &mut Ui, total: usize) {
         let text = match (self.analysis.phase(), self.analysis.progress()) {
-            (Phase::Preparing, _) => "Reading the skins Minecraft has stored…".to_string(),
+            (Phase::Preparing, _) => "Getting ready to read the names…".to_string(),
             (Phase::NoFont, _) => return,
             (_, Progress { unread: 0, searching: 0 }) => "Every screenshot has been checked".to_string(),
             (_, Progress { unread: 0, searching }) => {
@@ -280,9 +255,8 @@ impl Players {
 
     /// Returns whether it was clicked.
     fn card(&mut self, ui: &mut Ui, rect: Rect, i: usize) -> bool {
-        let Player { name, is_self, screenshots, skins } = &self.registry.players[i];
-        let (name, total, is_self) = (name.clone(), screenshots.len(), *is_self);
-        let skins: Vec<String> = skins.iter().map(|s| s.id.clone()).collect();
+        let Player { name, screenshots } = &self.registry.players[i];
+        let (name, total) = (name.clone(), screenshots.len());
 
         let response = ui.interact(rect, ui.scope_id().with(&name), Sense::click());
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
@@ -293,22 +267,12 @@ impl Players {
         ui.painter().rect(rect, CornerRadius::same(12), v.faint_bg_color, border, StrokeKind::Inside);
 
         let face = Rect::from_min_size(rect.min + vec2(16.0, 16.0), Vec2::splat(60.0));
-        self.face(ui, face, skins.first().map(String::as_str), &name);
-        let x = face.right() + 14.0;
-        // With a single skin, the large face says it all.
-        let minis = if skins.len() > 1 { &skins[..skins.len().min(8)] } else { &[] };
-        let top = rect.top() + if minis.is_empty() { 27.0 } else { 17.0 };
+        initial(ui, face, &name);
+        let (x, top) = (face.right() + 14.0, rect.top() + 27.0);
         let clipped = ui.painter().with_clip_rect(rect.shrink(12.0));
         clipped.text(pos2(x, top), Align2::LEFT_TOP, &name, style::bold_font(15.5), v.text_color());
-        let mut detail = count_text(total);
-        if is_self {
-            detail += "  ·  You";
-        }
+        let detail = count_text(total);
         clipped.text(pos2(x, top + 22.0), Align2::LEFT_TOP, detail, FontId::proportional(13.0), v.weak_text_color());
-        for (n, id) in minis.iter().enumerate() {
-            let mini = Rect::from_min_size(pos2(x + n as f32 * 23.0, rect.top() + 59.0), Vec2::splat(19.0));
-            self.face(ui, mini, Some(id), "");
-        }
         response.on_hover_cursor(CursorIcon::PointingHand).clicked()
     }
 
@@ -343,56 +307,27 @@ impl Players {
         ui: &mut Ui,
         player: &str,
         images: &mut Images,
-        actions: &mut Vec<Action>,
     ) -> Option<TabRequest> {
-        let found = self.registry.player(player).cloned();
-        if found.is_none() && self.analysis.up_to_date() {
+        if self.registry.player(player).is_none() && self.analysis.up_to_date() {
             self.open(None);
             return None;
         }
-        let Player { skins, is_self, .. } = found.unwrap_or_default();
-        let (mut close, mut hide, mut remove_skin) = (false, false, None);
+        let (mut close, mut hide) = (false, false);
         egui::Frame::new().inner_margin(egui::Margin::symmetric(MARGIN as i8, 14)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.set_min_height(44.0); // so that everything is centred with the face
                 close = style::icon_button(ui, icon::BACK, "Back to players").clicked();
                 let (face, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
-                self.face(ui, face, skins.first().map(|s| s.id.as_str()), player);
+                initial(ui, face, player);
                 ui.add_space(4.0);
                 ui.label(bold(player, 22.0));
-                let you = if is_self { "  ·  You" } else { "" };
-                ui.label(dim(ui, format!("{}{you}", count_text(self.screenshots.len()))));
+                ui.label(dim(ui, count_text(self.screenshots.len())));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let hint = "Takes them off the list, for example if it is not a player. No screenshot is deleted.";
                     hide = ui.button("Hide player").on_hover_text(hint).clicked();
                 });
             });
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::splat(10.0);
-                for skin in &skins {
-                    let hint = match (skin.by_hand, skin.screenshots) {
-                        (true, 0) => "Added from its file".to_string(),
-                        (true, n) => format!("Added from its file. Recognized in {}.", count_text(n)),
-                        (false, n) => format!("Found in your screenshots. Recognized in {}.", count_text(n)),
-                    };
-                    if self.skin(ui, &skin.id, skin.screenshots, &hint) {
-                        remove_skin = Some(skin.id.clone());
-                    }
-                }
-                if add_skin(ui) {
-                    actions.push(Action::ChooseSkin(player.to_string()));
-                }
-                if skins.is_empty() {
-                    let text = "Their skin could not be recognized. With its PNG file they can be found even where \
-                                their name cannot be read.";
-                    ui.label(dim(ui, text).small());
-                }
-            });
         });
-        if let Some(id) = remove_skin {
-            self.change(|album| album.remove_skin(player, &id));
-        }
         if hide {
             self.change(|album| album.set_hidden(player, true));
             self.open(None);
@@ -410,137 +345,14 @@ impl Players {
         self.gallery.show(ui, &self.screenshots, images).map(TabRequest::View)
     }
 
-    /// A full-body skin with a button to remove it. Returns whether it was clicked.
-    fn skin(&mut self, ui: &mut Ui, id: &str, times: usize, hint: &str) -> bool {
-        let (rect, response) = ui.allocate_exact_size(vec2(72.0, 116.0), Sense::hover());
-        let v = ui.visuals();
-        ui.painter().rect(rect, RADIUS, v.faint_bg_color, v.widgets.noninteractive.bg_stroke, StrokeKind::Inside);
-        let (color, hovered) = (v.weak_text_color(), response.contains_pointer());
-        if let Some(r) = self.portrait(ui.ctx(), id) {
-            let body = Rect::from_min_size(pos2(rect.center().x - 22.0, rect.top() + 7.0), vec2(44.0, 88.0));
-            ui.painter().image(r.body.id(), body, FULL_UV, Color32::WHITE);
-        }
-        let foot = pos2(rect.center().x, rect.bottom() - 4.0);
-        ui.painter().text(foot, Align2::CENTER_BOTTOM, number(times), egui::FontId::proportional(11.5), color);
-        response.on_hover_text(hint);
-        if !hovered {
-            return false;
-        }
-        let button = Rect::from_min_size(rect.right_top() + vec2(-24.0, 4.0), Vec2::splat(20.0));
-        let remove = ui.interact(button, ui.scope_id().with(("remove", id)), Sense::click());
-        remove.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Remove this skin"));
-        ui.painter().circle_filled(button.center(), 10.0, Color32::from_black_alpha(190));
-        ui.painter().text(button.center(), Align2::CENTER_CENTER, icon::CLOSE, style::icon_font(9.0), Color32::WHITE);
-        remove.on_hover_text("Not theirs").clicked()
-    }
-
-    /// The face of a skin or, if there is none, the initial of the name.
-    fn face(&mut self, ui: &Ui, rect: Rect, id: Option<&str>, name: &str) {
-        let radio = CornerRadius::same((rect.width() / 8.0) as u8);
-        if let Some(r) = id.and_then(|id| self.portrait(ui.ctx(), id)) {
-            ui.painter().add(RectShape::filled(rect, radio, Color32::WHITE).with_texture(r.face.id(), FULL_UV));
-            return;
-        }
-        let v = ui.visuals();
-        ui.painter().rect_filled(rect, radio, v.widgets.inactive.bg_fill);
-        let first = name.chars().find(|c| c.is_alphanumeric()).or(name.chars().next());
-        let initial: String = first.into_iter().flat_map(char::to_uppercase).collect();
-        let font = style::bold_font(rect.height() * 0.45);
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, initial, font, v.weak_text_color());
-    }
-
-    /// They are tiny files: they are read on the spot and kept.
-    fn portrait(&mut self, ctx: &egui::Context, id: &str) -> Option<Portrait> {
-        if let Some(r) = self.portraits.get(id) {
-            return r.clone();
-        }
-        let file = self.analysis.skins_folder().join(format!("{id}.png"));
-        let portrait = image::open(file).ok().map(|image| {
-            let (face, body) = draw_skin(&image.into_rgba8());
-            let texture = |name: &str, image| ctx.load_texture(format!("{name}-{id}"), image, TextureOptions::NEAREST);
-            Portrait { face: texture("face", face), body: texture("body", body) }
-        });
-        self.portraits.insert(id.into(), portrait.clone());
-        portrait
-    }
 }
 
-const FULL_UV: Rect = Rect { min: pos2(0.0, 0.0), max: pos2(1.0, 1.0) };
-
-/// Button shaped like a skin to add another one.
-fn add_skin(ui: &mut Ui) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(72.0, 116.0), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Add skin"));
+/// The initial of a name, where a portrait would go.
+fn initial(ui: &Ui, rect: Rect, name: &str) {
     let v = ui.visuals();
-    let hovered = response.hovered() || response.has_focus();
-    let color = if hovered { v.text_color() } else { v.weak_text_color() };
-    let border = if hovered { Stroke::new(1.5, style::text_green(ui)) } else { v.widgets.noninteractive.bg_stroke };
-    ui.painter().rect_stroke(rect, RADIUS, border, StrokeKind::Inside);
-    ui.painter().text(rect.center() - vec2(0.0, 12.0), Align2::CENTER_CENTER, icon::ADD, style::icon_font(18.0), color);
-    let text = rect.center() + vec2(0.0, 14.0);
-    ui.painter().text(text, Align2::CENTER_CENTER, "Add", egui::FontId::proportional(12.5), color);
-    let below = text + vec2(0.0, 15.0);
-    ui.painter().text(below, Align2::CENTER_CENTER, "skin…", egui::FontId::proportional(12.5), color);
-    let hint = "Choose the PNG file of the skin, the same one you upload to Minecraft.";
-    response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(hint).clicked()
-}
-
-/// The face (8×8) and the front of the body (16×32) of a skin.
-fn draw_skin(skin: &RgbaImage) -> (ColorImage, ColorImage) {
-    let mut body = ColorImage::filled([16, 32], Color32::TRANSPARENT);
-    let modern = skin.height() >= 64;
-    // Slim arms are 3 pixels wide: in the file, the spare column is empty.
-    let arm = if modern && skin.width() >= 64 && skin.get_pixel(54, 20)[3] == 0 { 3 } else { 4 };
-    let mut put = |(x0, y0): (u32, u32), (dx, dy): (u32, u32), width: u32, height: u32, mirrored: bool| {
-        for (x, y) in (0..height).flat_map(|y| (0..width).map(move |x| (x, y))) {
-            let origin = if mirrored { width - 1 - x } else { x };
-            if x0 + origin < skin.width() && y0 + y < skin.height() {
-                let [r, g, b, a] = skin.get_pixel(x0 + origin, y0 + y).0;
-                if a > 127 {
-                    body[((dx + x) as usize, (dy + y) as usize)] = Color32::from_rgb(r, g, b);
-                }
-            }
-        }
-    };
-    put((20, 20), (4, 8), 8, 12, false);
-    put((44, 20), (4 - arm, 8), arm, 12, false);
-    put((4, 20), (4, 20), 4, 12, false);
-    if modern {
-        put((36, 52), (12, 8), arm, 12, false);
-        put((20, 52), (8, 20), 4, 12, false);
-        // The outer layer: jacket, sleeves and trousers.
-        put((20, 36), (4, 8), 8, 12, false);
-        put((44, 36), (4 - arm, 8), arm, 12, false);
-        put((52, 52), (12, 8), arm, 12, false);
-        put((4, 36), (4, 20), 4, 12, false);
-        put((4, 52), (8, 20), 4, 12, false);
-    } else {
-        // Old skins only have one arm and one leg.
-        put((44, 20), (12, 8), arm, 12, true);
-        put((4, 20), (8, 20), 4, 12, true);
-    }
-    put((8, 8), (4, 0), 8, 8, false);
-    put((40, 8), (4, 0), 8, 8, false);
-    let face = body.region_by_pixels([4, 0], [8, 8]);
-    (face, body)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_portrait_wears_the_outer_layer() {
-        let mut skin = RgbaImage::from_pixel(64, 64, image::Rgba([10, 20, 30, 255]));
-        for (x, y) in (0..32).flat_map(|x| (0..16).map(move |y| (32 + x, y))) {
-            skin.put_pixel(x, y, image::Rgba([0; 4]));
-        }
-        skin.put_pixel(41, 9, image::Rgba([200, 100, 50, 255]));
-        let (face, body) = draw_skin(&skin);
-        assert_eq!((face.resolution(), body.resolution()), ([8, 8], [16, 32]));
-        assert_eq!(face[(0, 0)], Color32::from_rgb(10, 20, 30));
-        assert_eq!(face[(1, 1)], Color32::from_rgb(200, 100, 50));
-        assert_eq!(body[(0, 0)], Color32::TRANSPARENT, "there is nothing next to the head");
-        assert_eq!(body[(0, 10)], Color32::from_rgb(10, 20, 30), "4-pixel arm");
-    }
+    ui.painter().rect_filled(rect, CornerRadius::same((rect.width() / 8.0) as u8), v.widgets.inactive.bg_fill);
+    let first = name.chars().find(|c| c.is_alphanumeric()).or(name.chars().next());
+    let initial: String = first.into_iter().flat_map(char::to_uppercase).collect();
+    let font = style::bold_font(rect.height() * 0.45);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, initial, font, v.weak_text_color());
 }

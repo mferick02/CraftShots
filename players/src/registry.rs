@@ -1,5 +1,5 @@
 //! Puts together what was read in all the screenshots: which players there are, in which
-//! screenshots, with which skins, and what is still worth looking for.
+//! screenshots, and what is still worth looking for.
 //!
 //! A single reading can be wrong or cut by something in front. What makes it trustworthy is the
 //! rest: the names read nearby in time, the game logs and how often each one shows up.
@@ -8,7 +8,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
-use crate::album::{Album, Correction, FaceJob, Job, NameTag, ScanRecord, face_is_visible};
+use crate::album::{Album, Job, NameTag, ScanRecord};
 use crate::logs::KnownPlayers;
 use crate::reader::Certainty;
 
@@ -27,34 +27,13 @@ const UNMISTAKABLE: f32 = 0.95;
 const ESTABLISHED: usize = 5;
 /// Someone in so many more screenshots than another name may be behind it even on another day.
 const FAR_MORE_FREQUENT: usize = 20;
-/// A skin seen only once on a player has to fit this well.
-const SURE_SKIN: f32 = 0.95;
-/// Least similarity to one of their skins to recognize someone whose name cannot be read, and in
-/// how many screenshots that skin must have been below their name, unless it was added by hand.
-const LOOKALIKE: f32 = 0.85;
-const USUAL_SKIN: usize = 2;
 /// Players searched for one by one in a screenshot: those who show up the most in that session.
 const SEARCHED_NAMES: usize = 8;
-const SEARCHED_FACES: usize = 4;
-const SKINS_PER_PLAYER: usize = 3;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Player {
     pub name: String,
-    /// Whoever takes the screenshots: the game never draws their name.
-    pub is_self: bool,
     pub screenshots: BTreeSet<String>,
-    /// From the most to the least worn.
-    pub skins: Vec<PlayerSkin>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct PlayerSkin {
-    pub id: String,
-    /// Added from its file, not deduced from any screenshot.
-    pub by_hand: bool,
-    /// In how many screenshots it was recognized.
-    pub screenshots: usize,
 }
 
 /// Every player detected, from the one in the most screenshots to the one in the fewest.
@@ -83,46 +62,20 @@ impl Registry {
         let scans = || screenshots.iter().filter_map(|(name, _)| album.screenshots.get_key_value(*name));
         let resolver = Resolver::new(album, known, &sessions, scans());
 
-        let mut drafts: BTreeMap<&str, Draft> = BTreeMap::new();
+        let mut drafts: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         for (screenshot, scan) in scans() {
             for tag in &scan.names {
-                let Some(name) = resolver.resolve(tag, sessions[screenshot.as_str()]) else { continue };
-                let draft = drafts.entry(name).or_default();
-                draft.screenshots.insert(screenshot);
-                if let Some(skin) = &tag.skin {
-                    draft.skins.entry(&skin.id).or_default().add(screenshot, skin.similarity);
+                if let Some(name) = resolver.resolve(tag, sessions[screenshot.as_str()]) {
+                    drafts.entry(name).or_default().insert(screenshot);
                 }
             }
         }
-        for (name, c) in &album.corrections {
-            if !c.hidden && !c.skins.is_empty() {
-                drafts.entry(name).or_default();
-            }
-        }
-        keep_trustworthy_skins(&mut drafts, album);
-        add_whoever_plays(&mut drafts, album, known, scans());
-        // Once it is known which skins are usual, and not while the search itself adds to them.
-        let found = scans().flat_map(|(screenshot, scan)| scan.lookalikes.iter().map(move |l| (screenshot, l)));
-        let found = found.filter(|(_, l)| {
-            let (player, skin) = (l.player.as_str(), l.skin.id.as_str());
-            let worn = drafts.get(player).and_then(|d| d.skins.get(skin));
-            let by_hand = album.corrections.get(player).is_some_and(|c| c.skins.contains(skin));
-            l.skin.similarity >= LOOKALIKE && worn.is_some_and(|w| by_hand || w.screenshots.len() >= USUAL_SKIN)
-        });
-        for (screenshot, l) in found.collect::<Vec<_>>() {
-            let draft = drafts.entry(&l.player).or_default();
-            draft.skins.entry(&l.skin.id).or_default().add(screenshot, l.skin.similarity);
-            draft.screenshots.insert(screenshot);
-        }
-
-        let mut players: Vec<Player> = drafts
-            .into_iter()
-            .map(|(name, draft)| {
-                let is_self = known.account.as_deref() == Some(name);
-                draft.finish(name, is_self, album.corrections.get(name))
-            })
-            .filter(|p| !p.screenshots.is_empty() || p.skins.iter().any(|s| s.by_hand))
-            .collect();
+        let player = |(name, screenshots): (&str, BTreeSet<&str>)| {
+            let wrong = |s: &&str| album.corrections.get(name).is_some_and(|c| c.not_in.contains(*s));
+            let screenshots = screenshots.into_iter().filter(|s| !wrong(s)).map(str::to_string).collect();
+            Player { name: name.into(), screenshots }
+        };
+        let mut players: Vec<Player> = drafts.into_iter().map(player).filter(|p| !p.screenshots.is_empty()).collect();
         players.sort_by_cached_key(|p| (Reverse(p.screenshots.len()), p.name.to_lowercase()));
         let hidden = album.corrections.iter().filter(|(_, c)| c.hidden).map(|(n, _)| n.clone()).collect();
         Registry { players, hidden }
@@ -157,42 +110,19 @@ impl Registry {
             let scan = &album.screenshots[name];
             let present = around.get(&sessions[name]).map(Vec::as_slice).unwrap_or_default();
             let present: Vec<&Player> = present.iter().map(|(_, p)| *p).collect();
-            let job = self.search_job(album, name, scan, &present);
-            (!job.names.is_empty() || !job.faces.is_empty()).then_some(job)
+            let job = search_job(name, scan, &present);
+            (!job.names.is_empty()).then_some(job)
         };
         screenshots.iter().filter_map(|(name, _)| job(name)).collect()
     }
 
-    fn search_job(&self, album: &Album, screenshot: &str, scan: &ScanRecord, around: &[&Player]) -> Job {
-        let mut job = Job { screenshot: screenshot.into(), ..Job::default() };
-        let missing = |p: &&Player| !p.screenshots.contains(screenshot);
-        let others = around.iter().copied().filter(missing).filter(|p| !p.is_self);
-        let names = others.take(SEARCHED_NAMES).map(|p| &p.name).filter(|n| !scan.searched.contains(*n));
-        job.names = names.cloned().collect();
-        // Faces are searched for after names: if the name shows up, they are not needed.
-        if !job.names.is_empty() {
-            return job;
-        }
-        let by_hand = |p: &Player| album.corrections.get(&p.name).is_some_and(|c| !c.skins.is_empty());
-        let everywhere = self.players.iter().filter(|p| p.is_self || by_hand(p));
-        let mut seen = HashSet::new();
-        for p in around.iter().copied().filter(missing).take(SEARCHED_FACES).chain(everywhere.filter(missing)) {
-            if seen.insert(&p.name) {
-                let usual = p.skins.iter().filter(|s| s.by_hand || s.screenshots >= USUAL_SKIN);
-                let skins = usual.take(SKINS_PER_PLAYER).filter(|s| !scan.faces.contains(&s.id));
-                let face = |s: &PlayerSkin| FaceJob { player: p.name.clone(), skin: s.id.clone(), below: None };
-                job.faces.extend(skins.map(face));
-            }
-        }
-        // The game may have never seen a skin added by hand: it is compared with theirs.
-        for tag in scan.names.iter().filter(|t| face_is_visible(&t.place)) {
-            let Some(c) = album.corrections.get(&tag.text) else { continue };
-            let skins = c.skins.iter().filter(|s| !scan.faces.contains(*s));
-            let face = |s: &String| FaceJob { player: tag.text.clone(), skin: s.clone(), below: Some(tag.place) };
-            job.faces.extend(skins.map(face));
-        }
-        job
-    }
+}
+
+/// Whoever was around when a screenshot was taken and was not read in it is searched for by name.
+fn search_job(screenshot: &str, scan: &ScanRecord, around: &[&Player]) -> Job {
+    let missing = around.iter().filter(|p| !p.screenshots.contains(screenshot));
+    let names = missing.take(SEARCHED_NAMES).map(|p| &p.name).filter(|n| !scan.searched.contains(*n));
+    Job { screenshot: screenshot.into(), read: false, names: names.cloned().collect() }
 }
 
 impl<'a> Resolver<'a> {
@@ -297,8 +227,8 @@ fn speaks_for_itself(tag: &NameTag, known: &KnownPlayers) -> bool {
     let has_letters = text.bytes().any(|b| b.is_ascii_alphabetic());
     let alone = match tag.certainty {
         Certainty::Alone => similarity >= CLEAR,
-        Certainty::InLine => similarity >= CLEAR && tag.skin.is_some(),
-        Certainty::Cut | Certainty::Unframed => false,
+        // Next to other words it may as well be a sign.
+        Certainty::InLine | Certainty::Cut | Certainty::Unframed => false,
     };
     !tag.searched && (alone && has_letters || similarity >= CLEAR_IN_LOGS && known.players.contains(text))
 }
@@ -338,112 +268,16 @@ fn sessions<'a>(screenshots: &[(&'a str, SystemTime)]) -> HashMap<&'a str, usize
     sessions
 }
 
-/// A player while everything about them is being gathered.
-#[derive(Default)]
-struct Draft<'a> {
-    screenshots: BTreeSet<&'a str>,
-    skins: BTreeMap<&'a str, Worn<'a>>,
-}
-
-#[derive(Default)]
-struct Worn<'a> {
-    screenshots: BTreeSet<&'a str>,
-    best: f32,
-}
-
-impl<'a> Worn<'a> {
-    fn add(&mut self, screenshot: &'a str, similarity: f32) {
-        self.screenshots.insert(screenshot);
-        self.best = self.best.max(similarity);
-    }
-}
-
-impl Draft<'_> {
-    fn finish(self, name: &str, is_self: bool, correction: Option<&Correction>) -> Player {
-        let wrong = |s: &str| correction.is_some_and(|c| c.not_in.contains(s));
-        let by_hand = |id: &str| correction.is_some_and(|c| c.skins.contains(id));
-        let skin = |(id, worn): (&str, Worn)| PlayerSkin {
-            id: id.into(),
-            by_hand: by_hand(id),
-            screenshots: worn.screenshots.iter().filter(|s| !wrong(s)).count(),
-        };
-        let mut skins: Vec<PlayerSkin> = self.skins.into_iter().map(skin).collect();
-        skins.retain(|s| s.by_hand || s.screenshots > 0);
-        skins.sort_by_key(|s| (Reverse(s.screenshots), !s.by_hand));
-        let screenshots = self.screenshots.into_iter().filter(|s| !wrong(s)).map(str::to_string).collect();
-        Player { name: name.into(), is_self, screenshots, skins }
-    }
-}
-
-/// Leaves each player only with the skins that are surely theirs: the ones added by hand, and the
-/// ones recognized several times or very well, unless they are usually worn by someone else.
-fn keep_trustworthy_skins<'a>(drafts: &mut BTreeMap<&'a str, Draft<'a>>, album: &'a Album) {
-    let mut most_worn: HashMap<&str, usize> = HashMap::new();
-    for (id, worn) in drafts.values().flat_map(|d| &d.skins) {
-        let most = most_worn.entry(id).or_default();
-        *most = worn.screenshots.len().max(*most);
-    }
-    for (name, draft) in drafts {
-        let correction = album.corrections.get(*name);
-        draft.skins.retain(|id, worn| {
-            let times = worn.screenshots.len();
-            let sure = times >= 2 || worn.best >= SURE_SKIN;
-            sure && times * 4 >= most_worn[id] && !correction.is_some_and(|c| c.not_theirs.contains(*id))
-        });
-        for id in correction.into_iter().flat_map(|c| &c.skins) {
-            draft.skins.entry(id).or_default();
-        }
-    }
-}
-
-/// Whoever plays has no name above, but in the third person view their face is always right in the
-/// middle. The logs tell which account it was.
-fn add_whoever_plays<'a>(
-    drafts: &mut BTreeMap<&'a str, Draft<'a>>,
-    album: &'a Album,
-    known: &'a KnownPlayers,
-    scans: impl Iterator<Item = (&'a String, &'a ScanRecord)>,
-) {
-    let mut faces: BTreeMap<(&str, &str), Worn> = BTreeMap::new();
-    for (screenshot, scan) in scans {
-        let account = known.taken_by.get(screenshot).or(known.account.as_ref());
-        if let (Some(account), Some(skin)) = (account, &scan.middle) {
-            faces.entry((account, &skin.id)).or_default().add(screenshot, skin.similarity);
-        }
-    }
-    faces.retain(|(account, id), worn| {
-        let times = worn.screenshots.len();
-        let correction = album.corrections.get(*account);
-        let usual_of = |(name, d): (&&str, &Draft)| {
-            name != account && d.skins.get(id).is_some_and(|w| w.screenshots.len() >= times)
-        };
-        (times >= 2 || worn.best >= SURE_SKIN)
-            && !correction.is_some_and(|c| c.hidden || c.not_theirs.contains(*id))
-            && !drafts.iter().any(usual_of)
-    });
-    for ((account, id), worn) in faces {
-        let draft = drafts.entry(account).or_default();
-        draft.screenshots.extend(&worn.screenshots);
-        let skin = draft.skins.entry(id).or_default();
-        skin.best = skin.best.max(worn.best);
-        skin.screenshots.extend(worn.screenshots);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use crate::album::tests::{read, tag};
-    use crate::album::{Lookalike, Outcome, WornSkin};
+    use crate::album::Outcome;
     use super::*;
 
     const HOUR: u64 = 3600;
 
     fn at(seconds: u64) -> SystemTime {
         SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)
-    }
-
-    fn worn(id: &str, similarity: f32) -> Option<WornSkin> {
-        Some(WornSkin { id: id.into(), similarity })
     }
 
     fn build(album: &Album, screenshots: &[(&str, SystemTime)]) -> Registry {
@@ -539,95 +373,25 @@ mod tests {
     }
 
     #[test]
-    fn a_player_gets_every_skin_seen_below_their_name() {
-        let dressed = |name, id, similarity| NameTag { skin: worn(id, similarity), ..tag(name, 0.0, 0.97) };
-        let mut album = Album::default();
-        let seen = [("1", "pink", 0.9), ("2", "pink", 0.9), ("3", "blue", 0.99), ("4", "doubt", 0.9)];
-        for (shot, id, similarity) in seen {
-            album.record(read(shot, vec![dressed("Anna", id, similarity)]));
-        }
-        // Someone else's usual skin, recognized once on Anna by mistake.
-        for shot in ["5", "6", "7", "8", "9"] {
-            album.record(read(shot, vec![dressed("Bruno", "green", 0.97)]));
-        }
-        album.record(read("10", vec![dressed("Anna", "green", 0.96)]));
-        let shots = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"].map(|n| (n, at(0)));
-        let ids = |r: &Registry, name| -> Vec<(String, usize)> {
-            r.player(name).unwrap().skins.iter().map(|s| (s.id.clone(), s.screenshots)).collect()
-        };
-        let r = build(&album, &shots);
-        assert_eq!(ids(&r, "Anna"), [("pink".to_string(), 2), ("blue".to_string(), 1)]);
-        assert_eq!(ids(&r, "Bruno"), [("green".to_string(), 5)]);
-
-        album.remove_skin("Anna", "pink");
-        album.add_skin("Anna", "mine");
-        let r = build(&album, &shots);
-        assert_eq!(ids(&r, "Anna"), [("blue".to_string(), 1), ("mine".to_string(), 0)]);
-        assert_eq!(r.player("Anna").unwrap().screenshots.len(), 5, "the name is still theirs");
-    }
-
-    #[test]
-    fn whoever_plays_is_recognized_in_the_middle() {
-        let taken_by = HashMap::from([("5".to_string(), "Sister".to_string())]);
-        let known = KnownPlayers { account: Some("My_Self".into()), taken_by, ..KnownPlayers::default() };
-        let mut album = Album::default();
-        for (shot, id) in [("1", "mine"), ("2", "mine"), ("3", "annas"), ("5", "hers")] {
-            album.record(Outcome { middle: worn(id, if shot == "5" { 0.99 } else { 0.94 }), ..read(shot, vec![]) });
-        }
-        let annas = NameTag { skin: worn("annas", 0.97), ..tag("Anna", 0.0, 0.97) };
-        album.record(read("4", vec![annas]));
-        let shots = ["1", "2", "3", "4", "5"].map(|n| (n, at(0)));
-        let r = Registry::build(&album, &known, &shots);
-        assert_eq!(names(&r), [("My_Self", 2), ("Anna", 1), ("Sister", 1)], "each account has its own");
-        assert!(r.players[0].is_self && r.players[0].skins[0].id == "mine");
-    }
-
-    #[test]
     fn after_reading_everything_those_around_are_searched_for() {
         let mut album = Album::default();
-        let shots = [("3", at(5 * HOUR)), ("2", at(60)), ("1", at(0)), ("0", at(9 * HOUR))];
+        let shots = [("3", at(5 * HOUR)), ("2", at(60)), ("1", at(0))];
         let jobs = |album: &Album| build(album, &shots).jobs(album, &shots);
         let order: Vec<String> = jobs(&album).into_iter().map(|j| j.screenshot).collect();
-        assert_eq!(order, ["3", "2", "1", "0"]);
-        let anna = NameTag { skin: worn("pink", 0.97), ..tag("Anna", 0.0, 0.97) };
-        album.record(read("1", vec![anna.clone()]));
+        assert_eq!(order, ["3", "2", "1"]);
+        album.record(read("1", vec![tag("Anna", 0.0, 0.97)]));
         assert!(jobs(&album).iter().all(|j| j.read), "nothing else until all of them are read");
         album.record(read("2", vec![]));
         album.record(read("3", vec![]));
-        album.record(read("0", vec![]));
 
-        // In the same session by name, and if it is not there, by face.
+        // Only in the same session, and only once.
         let todo = jobs(&album);
         assert_eq!(todo.len(), 1);
         assert_eq!((todo[0].screenshot.as_str(), &todo[0].names[..]), ("2", &["Anna".to_string()][..]));
-        album.record(Outcome { job: todo[0].clone(), ..Outcome::default() });
-        assert!(jobs(&album).is_empty(), "a skin seen only once is not enough to recognize anyone");
-        album.record(read("0", vec![anna]));
-        let todo = jobs(&album);
-        assert_eq!((todo.len(), todo[0].faces[0].skin.as_str()), (1, "pink"));
-        let place = tag("", 0.0, 0.0).place;
-        let found = Lookalike { player: "Anna".into(), skin: worn("pink", 0.9).unwrap(), place };
-        album.record(Outcome { job: todo[0].clone(), lookalikes: vec![found], ..Outcome::default() });
+        let found = NameTag { searched: true, ..tag("Anna", 0.0, 0.8) };
+        album.record(Outcome { job: todo[0].clone(), names: vec![found] });
         assert!(jobs(&album).is_empty());
-        let r = build(&album, &shots);
-        assert_eq!((names(&r), r.players[0].skins[0].screenshots), (vec![("Anna", 3)], 3));
-    }
-
-    #[test]
-    fn a_skin_added_by_hand_is_searched_for_everywhere() {
-        let mut album = Album::default();
-        album.record(read("1", vec![tag("Anna", 0.0, 0.97)]));
-        album.record(read("2", vec![]));
-        album.add_skin("Anna", "mine");
-        let shots = [("1", at(0)), ("2", at(5 * HOUR))];
-        let jobs = build(&album, &shots).jobs(&album, &shots);
-        assert_eq!(jobs.len(), 2);
-        assert!(jobs[0].faces[0].below.is_some(), "where the name is, only what is below is looked at");
-        assert!(jobs[1].faces[0].below.is_none());
-        for job in jobs {
-            album.record(Outcome { job, ..Outcome::default() });
-        }
-        assert!(build(&album, &shots).jobs(&album, &shots).is_empty());
+        assert_eq!(names(&build(&album, &shots)), [("Anna", 2)]);
     }
 
     #[test]
