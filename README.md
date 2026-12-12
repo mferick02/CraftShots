@@ -116,10 +116,14 @@ a different one that was already there, the name of your folder is added to it.
   Windows.
 
 Everything it keeps is in `%APPDATA%\CraftShots`: the settings
-(`settings.json`), the list of collected files (`imported.json`), the players
-(`players.json` and the `skins` folder) and a log (`activity.log`).
-`seen-skins.bin` is a digest that is rebuilt on its own. To uninstall: turn off
-“Start with Windows”, quit from the tray and delete the `.exe` and that folder.
+(`settings.json`), the list of collected files (`imported.json`), the names read
+in your screenshots and what you corrected (`names.json`) and a log
+(`activity.log`). To uninstall: turn off “Start with Windows”, quit from the
+tray and delete the `.exe` and that folder.
+
+The versions that also recognized skins keep their own album (`players.json` and
+the `skins` folder). This one leaves it alone and only takes from it, the first
+time, the players you had hidden and the screenshots you had taken out.
 
 ## Code
 

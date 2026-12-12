@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 use crate::font::HEIGHT;
 use crate::reader::{Certainty, Reading};
 
-pub const FILE: &str = "players.json";
+pub const FILE: &str = "names.json";
+/// Where the versions that also looked at skins keep their album. It is never written: they go on
+/// using it, and what the user corrected there is the starting point here.
+const EARLIER_FILE: &str = "players.json";
 /// Changes when screenshots are read better than before: they are all read again.
 const READER: u32 = 2;
 
@@ -72,16 +75,37 @@ impl From<Reading> for NameTag {
     }
 }
 
+/// What can be told from the file however its readings were kept.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Kept {
+    reader: u32,
+    screenshots: serde_json::Value,
+    corrections: BTreeMap<String, Correction>,
+}
+
+impl Kept {
+    fn read(file: &Path) -> Option<Kept> {
+        serde_json::from_slice(&std::fs::read(file).ok()?).ok()
+    }
+}
+
 impl Album {
-    /// A file that is missing or broken gives an empty album.
+    /// A file that is missing or broken gives an album with nothing read. What the user corrected
+    /// is never dropped because the readings are kept in another way: only they are done again.
     pub fn load(file: &Path) -> Album {
-        let read = std::fs::read(file).ok().and_then(|d| serde_json::from_slice::<Album>(&d).ok());
-        let mut album = read.unwrap_or_default();
-        if album.reader != READER {
-            album.screenshots.clear();
-            album.reader = READER;
-        }
-        album
+        let (screenshots, mut corrections) = match Kept::read(file) {
+            Some(kept) if kept.reader == READER => {
+                (serde_json::from_value(kept.screenshots).unwrap_or_default(), kept.corrections)
+            }
+            Some(kept) => (BTreeMap::new(), kept.corrections),
+            None => {
+                let earlier = Kept::read(&file.with_file_name(EARLIER_FILE)).unwrap_or_default();
+                (BTreeMap::new(), earlier.corrections)
+            }
+        };
+        corrections.retain(|_, c| *c != Correction::default());
+        Album { reader: READER, screenshots, corrections }
     }
 
     pub fn save(&self, file: &Path) -> std::io::Result<()> {
@@ -149,5 +173,32 @@ pub(crate) mod tests {
         assert!(again.screenshots.is_empty() && again.corrections == album.corrections);
         std::fs::write(&file, "{broken").unwrap();
         assert!(Album::load(&file).corrections.is_empty());
+    }
+
+    #[test]
+    fn what_was_corrected_in_the_earlier_album_is_the_starting_point() {
+        let tmp = tempfile::tempdir().unwrap();
+        // As the versions that also looked at skins wrote it.
+        let earlier = r#"{"reader":1,"screenshots":{"one.png":{"names":[{"text":"Anna","certainty":"Alone",
+            "place":{"similarity":0.9,"x":1.0,"y":2.0,"scale":3.0,"width":23.0},"skin":null}],"faces":["Anna"]}},
+            "corrections":{"Shop":{"hidden":true,"skins":["a1"]},"Anna":{"not_in":["two.png"]},
+            "Bruno":{"skins":["b2"],"not_theirs":["c3"]}}}"#;
+        let file = tmp.path().join(EARLIER_FILE);
+        std::fs::write(&file, earlier).unwrap();
+
+        let album = Album::load(&tmp.path().join(FILE));
+        assert!(album.is_unread("one.png"), "it is read again, the new way");
+        let hidden: Vec<&String> = album.corrections.iter().filter(|(_, c)| c.hidden).map(|(name, _)| name).collect();
+        assert_eq!(hidden, ["Shop"]);
+        assert!(album.corrections["Anna"].not_in.contains("two.png"));
+        assert!(!album.corrections.contains_key("Bruno"), "nothing about them applies here");
+
+        album.save(&tmp.path().join(FILE)).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), earlier, "and it is left as it was");
+        // From then on, only the album of its own counts.
+        let mut album = Album::load(&tmp.path().join(FILE));
+        album.set_hidden("Shop", false);
+        album.save(&tmp.path().join(FILE)).unwrap();
+        assert!(!Album::load(&tmp.path().join(FILE)).corrections.contains_key("Shop"));
     }
 }
