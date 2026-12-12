@@ -72,6 +72,12 @@ function Parar($proceso) {
     if ($proceso -and -not $proceso.HasExited) { & taskkill /PID $proceso.Id /T /F 2>$null | Out-Null }
 }
 
+# La app de prueba también vería un Minecraft de verdad y juntaría sus capturas
+# en la carpeta temporal (copiándolas, sin tocar las originales).
+$jugando = Get-CimInstance Win32_Process -Filter "Name='javaw.exe' OR Name='java.exe'" |
+    Where-Object { $_.CommandLine -match '--gameDir|net\.minecraft|natives|prismlauncher|multimc' }
+if ($jugando) { "AVISO  hay un Minecraft abierto: cierra el juego para pasar esta prueba"; exit 2 }
+
 # ── Preparación ──────────────────────────────────────────────────────────
 if (Test-Path $Dir) { Remove-Item -Recurse -Force $Dir }
 foreach ($d in 'Roaming', 'Local', 'home') { New-Item -ItemType Directory -Force "$Dir\$d" | Out-Null }

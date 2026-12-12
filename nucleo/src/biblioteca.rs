@@ -34,6 +34,12 @@ impl Captura {
         Captura { ruta, nombre, fecha, modificada, tam: meta.len() }
     }
 
+    /// Cuándo se sacó, para compararlo con la fecha de otros archivos.
+    pub fn momento(&self) -> SystemTime {
+        let local = self.fecha.and_local_timezone(Local).earliest().map(SystemTime::from);
+        local.or(self.modificada).unwrap_or(SystemTime::UNIX_EPOCH)
+    }
+
     /// Año y mes, para agrupar.
     pub fn mes(&self) -> (i32, u32) {
         (self.fecha.year(), self.fecha.month())

@@ -22,6 +22,8 @@ const OCULTAR_TRAS: f32 = 2.5;
 
 pub struct Visor {
     pub indice: usize,
+    /// Si se están viendo las capturas de un jugador, su nombre.
+    pub jugador: Option<String>,
     ruta: PathBuf,
     /// 1 = la imagen entera cabe en la ventana.
     zoom: f32,
@@ -36,18 +38,20 @@ pub enum Pedido {
     Eliminar,
     Copiar,
     MostrarEnCarpeta,
+    /// El jugador cuyas capturas se están viendo no sale en esta.
+    NoSale,
 }
 
 impl Visor {
-    pub fn nuevo(indice: usize, captura: &Captura) -> Visor {
-        Visor { indice, ruta: captura.ruta.clone(), zoom: 1.0, desplazamiento: Vec2::ZERO }
+    pub fn nuevo(indice: usize, captura: &Captura, jugador: Option<String>) -> Visor {
+        Visor { indice, jugador, ruta: captura.ruta.clone(), zoom: 1.0, desplazamiento: Vec2::ZERO }
     }
 
     /// Pasa a otra captura, sin salirse de la lista.
     pub fn ir_a(&mut self, indice: usize, capturas: &[Captura]) {
         if let Some(captura) = capturas.get(indice) {
             if captura.ruta != self.ruta {
-                *self = Visor::nuevo(indice, captura);
+                *self = Visor::nuevo(indice, captura, self.jugador.take());
             }
             self.indice = indice;
         }
@@ -231,6 +235,12 @@ impl Visor {
             .stroke(Stroke::NONE);
             if ui.add(eliminar).on_hover_text("Enviar a la papelera (Supr)").clicked() {
                 pedido = Some(Pedido::Eliminar);
+            }
+            if let Some(jugador) = &self.jugador {
+                let pista = format!("Deja de contar esta captura como una de {jugador}; el archivo no se toca.");
+                if ui.button(format!("No sale {jugador}")).on_hover_text(pista).clicked() {
+                    pedido = Some(Pedido::NoSale);
+                }
             }
             ui.add_space(8.0);
             let (dibujo, pista) = if completa {

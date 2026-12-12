@@ -43,6 +43,8 @@ fn main() {
             tema: valor("--tema"),
             pestana: valor("--pestana"),
             visor: valor("--visor"),
+            album: valor("--album"),
+            jugador: valor("--jugador"),
         });
     } else {
         fondo::ejecutar(tiene("--oculto"));

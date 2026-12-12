@@ -34,6 +34,7 @@ pub mod icono {
     pub const ALEJAR: &str = "\u{E71F}";
     pub const FOTO: &str = "\u{E91B}";
     pub const AVISO: &str = "\u{E783}";
+    pub const ANADIR: &str = "\u{E710}";
 }
 
 struct Paleta {

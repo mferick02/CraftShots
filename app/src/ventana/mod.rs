@@ -8,9 +8,11 @@
 //! papelera las que el usuario elimina; después avisa al proceso de fondo
 //! para que vuelva a contar.
 
+mod analista;
 mod estilo;
 mod galeria;
 mod imagenes;
+mod jugadores;
 mod paginas;
 #[cfg(test)]
 mod pruebas;
@@ -25,7 +27,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use craftshots_core::{Captura, EstadoUi, FaseTraer, TraerUi};
+use craftshots_core::{Captura, Entorno, EstadoUi, FaseTraer, TraerUi};
 use eframe::egui;
 use egui::{Align, Align2, Color32, CornerRadius, Key, Layout, Modifiers, Rect, RichText, Role, Sense, Ui, WidgetInfo, vec2};
 
@@ -34,6 +36,7 @@ use crate::protocolo::{Mensaje, Orden, escribir};
 use estilo::{boton_icono, icono, negrita, tenue};
 use galeria::Galeria;
 use imagenes::{Estado, Imagenes};
+use jugadores::{Jugadores, Peticion};
 use paginas::Eleccion;
 use tareas::{Hecho, Tarea};
 use visor::{Pedido, Visor};
@@ -64,6 +67,10 @@ pub struct Prueba {
     pub pestana: Option<String>,
     /// Captura que se abre en el visor al empezar (0 es la más nueva).
     pub visor: Option<String>,
+    /// Carpeta del álbum de jugadores, en vez de la de siempre.
+    pub album: Option<String>,
+    /// Jugador cuya página se abre al empezar.
+    pub jugador: Option<String>,
 }
 
 pub fn ejecutar(prueba: Prueba) {
@@ -107,9 +114,16 @@ pub fn ejecutar(prueba: Prueba) {
                 leer_mensajes(compartido.clone(), ctx.clone());
             }
             let (tareas, hechos) = tareas::arrancar(ctx.clone());
-            let mut app = App::nueva(ctx, compartido, tareas, hechos);
+            let env = Entorno::del_sistema();
+            let dir_album = prueba.album.map_or_else(|| env.dir_config(), PathBuf::from);
+            let jugadores = Jugadores::nuevo(ctx, env, dir_album);
+            let mut app = App::nueva(ctx, compartido, tareas, hechos, jugadores);
             if let Some(pestana) = prueba.pestana.as_deref().and_then(Pestana::por_nombre) {
                 app.pestana = pestana;
+            }
+            if prueba.jugador.is_some() {
+                app.pestana = Pestana::Jugadores;
+                app.jugadores.abrir(prueba.jugador);
             }
             app.abrir_al_empezar = prueba.visor.and_then(|n| n.parse().ok());
             // Ganchos para las pruebas de punta a punta; sin esas variables no hacen nada.
@@ -150,14 +164,16 @@ fn leer_mensajes(compartido: Arc<Mutex<Compartido>>, ctx: egui::Context) {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Pestana {
     Galeria,
+    Jugadores,
     Instancias,
     Importar,
     Ajustes,
 }
 
 impl Pestana {
-    const TODAS: [(Pestana, &str); 4] = [
+    const TODAS: [(Pestana, &str); 5] = [
         (Pestana::Galeria, "Galería"),
+        (Pestana::Jugadores, "Jugadores"),
         (Pestana::Instancias, "Instancias"),
         (Pestana::Importar, "Importar"),
         (Pestana::Ajustes, "Ajustes"),
@@ -179,6 +195,8 @@ enum Accion {
     ElegirDestino,
     ElegirInstancia,
     ElegirParaImportar,
+    /// Elegir el archivo de una skin de ese jugador.
+    ElegirSkin(String),
 }
 
 /// Mensaje breve en la parte de abajo.
@@ -210,6 +228,7 @@ struct App {
     listando: bool,
     ultima_lista: Option<Instant>,
     galeria: Galeria,
+    jugadores: Jugadores,
     visor: Option<Visor>,
     imagenes: Imagenes,
     tareas: Sender<Tarea>,
@@ -232,9 +251,10 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
         self.dibujar(ui);
         for accion in std::mem::take(&mut self.acciones) {
-            self.ejecutar(accion, frame);
+            self.ejecutar(accion, &ctx, frame);
         }
     }
 }
@@ -245,6 +265,7 @@ impl App {
         compartido: Arc<Mutex<Compartido>>,
         tareas: Sender<Tarea>,
         hechos: Receiver<Hecho>,
+        jugadores: Jugadores,
     ) -> App {
         estilo::preparar(ctx);
         let logo = egui::ColorImage::from_rgba_unmultiplied([128, 128], include_bytes!("../../iconos/icono_128.rgba"));
@@ -264,6 +285,7 @@ impl App {
             listando: false,
             ultima_lista: None,
             galeria: Galeria::default(),
+            jugadores,
             visor: None,
             imagenes: Imagenes::nuevo(ctx),
             tareas,
@@ -349,11 +371,17 @@ impl App {
                 self.hay_lista = true;
                 self.capturas = lista;
                 self.capturas.retain(|c| !self.eliminando.contains(&c.ruta));
+                self.jugadores.poner_capturas(&self.capturas);
+                if !cfg!(test) {
+                    self.jugadores.arrancar_si_hace_falta();
+                }
+                self.jugadores.actualizar(&self.capturas);
                 self.reajustar_visor();
                 if let Some(ruta) = self.volver_a.take() {
-                    let indice = self.capturas.iter().position(|c| c.ruta == ruta);
+                    let lista = self.lista_del_visor().to_vec();
+                    let indice = lista.iter().position(|c| c.ruta == ruta);
                     if let (Some(visor), Some(i)) = (self.visor.as_mut(), indice) {
-                        visor.ir_a(i, &self.capturas);
+                        visor.ir_a(i, &lista);
                     }
                 }
                 if let Some(i) = self.abrir_al_empezar.take() {
@@ -399,7 +427,7 @@ impl App {
 
     // ───────────────────────── lo que se pide ─────────────────────────
 
-    fn ejecutar(&mut self, accion: Accion, frame: &eframe::Frame) {
+    fn ejecutar(&mut self, accion: Accion, ctx: &egui::Context, frame: &eframe::Frame) {
         let destino = self.estado.destino.clone();
         let orden = match accion {
             Accion::Orden(orden) => Some(orden),
@@ -423,6 +451,20 @@ impl App {
             Accion::ElegirInstancia => {
                 elegir_carpeta(frame, "Elige la carpeta de la instancia", "").map(|ruta| Orden::Agregar { ruta })
             }
+            Accion::ElegirSkin(jugador) => {
+                let dialogo = rfd::FileDialog::new()
+                    .set_title(format!("Elige la skin de {jugador}"))
+                    .add_filter("Skin de Minecraft (PNG)", &["png"])
+                    .set_parent(frame);
+                if let Some(archivo) = dialogo.pick_file() {
+                    let (texto, error) = match self.jugadores.anadir_skin(&jugador, &archivo) {
+                        Ok(()) => (format!("Skin añadida a {jugador}"), false),
+                        Err(e) => (e, true),
+                    };
+                    self.anunciar(ctx, texto, error, false);
+                }
+                None
+            }
             Accion::ElegirParaImportar => {
                 elegir_carpeta(frame, "Elige la carpeta con tus capturas", "").map(|ruta| Orden::Revisar { ruta })
             }
@@ -433,25 +475,40 @@ impl App {
     }
 
     fn abrir_visor(&mut self, indice: usize) {
-        self.visor = self.capturas.get(indice).map(|c| Visor::nuevo(indice, c));
+        self.visor = self.capturas.get(indice).map(|c| Visor::nuevo(indice, c, None));
+    }
+
+    /// Abre en el visor una de las capturas del jugador cuya página se ve.
+    fn abrir_visor_de_jugador(&mut self, indice: usize) {
+        let jugador = self.jugadores.abierto.clone();
+        self.visor = self.jugadores.capturas.get(indice).map(|c| Visor::nuevo(indice, c, jugador));
+    }
+
+    /// Las capturas que recorre el visor: todas o las de un jugador.
+    fn lista_del_visor(&self) -> &[Captura] {
+        match &self.visor {
+            Some(v) if v.jugador.is_some() => &self.jugadores.capturas,
+            _ => &self.capturas,
+        }
     }
 
     fn cerrar_visor(&mut self) {
-        self.galeria.mostrar = self.visor.take().map(|v| v.indice);
+        let Some(visor) = self.visor.take() else { return };
+        let galeria = if visor.jugador.is_some() { &mut self.jugadores.galeria } else { &mut self.galeria };
+        galeria.mostrar = Some(visor.indice);
     }
 
     fn reajustar_visor(&mut self) {
-        if self.visor.as_mut().is_some_and(|v| !v.reajustar(&self.capturas)) {
-            self.visor = None;
-        }
+        let Some(mut visor) = self.visor.take() else { return };
+        let lista = if visor.jugador.is_some() { &self.jugadores.capturas } else { &self.capturas };
+        self.visor = visor.reajustar(lista).then_some(visor);
     }
 
     /// Manda a la papelera la captura del visor y pasa a la siguiente.
     fn eliminar(&mut self, indice: usize) {
-        if indice >= self.capturas.len() {
-            return;
-        }
-        let ruta = self.capturas.remove(indice).ruta;
+        let Some(ruta) = self.lista_del_visor().get(indice).map(|c| c.ruta.clone()) else { return };
+        self.capturas.retain(|c| c.ruta != ruta);
+        self.jugadores.capturas.retain(|c| c.ruta != ruta);
         self.eliminando.insert(ruta.clone());
         let _ = self.tareas.send(Tarea::Eliminar(ruta));
         self.reajustar_visor();
@@ -528,6 +585,16 @@ impl App {
                     self.abrir_visor(i);
                 }
             }
+            Pestana::Jugadores => {
+                if !cfg!(test) {
+                    self.jugadores.arrancar();
+                }
+                match self.jugadores.mostrar(ui, &self.capturas, &mut self.imagenes, &mut self.acciones) {
+                    Some(Peticion::Ver(i)) => self.abrir_visor_de_jugador(i),
+                    Some(Peticion::Anunciar(texto, error)) => self.anunciar(ui.ctx(), texto, error, false),
+                    None => {}
+                }
+            }
             Pestana::Instancias => paginas::instancias(ui, &mut self.estado, &mut self.acciones),
             Pestana::Importar => paginas::importar(ui, &self.estado, &mut self.acciones),
             Pestana::Ajustes => paginas::ajustes(ui, &mut self.estado, &mut self.acciones),
@@ -536,19 +603,26 @@ impl App {
 
     fn dibujar_visor(&mut self, ui: &mut Ui) {
         let Some(visor) = self.visor.as_mut() else { return };
-        let pedido = visor.mostrar(ui, &self.capturas, &mut self.imagenes);
+        let lista = if visor.jugador.is_some() { &self.jugadores.capturas } else { &self.capturas };
+        let pedido = visor.mostrar(ui, lista, &mut self.imagenes);
         let indice = visor.indice;
+        let captura = lista[indice].clone();
         match pedido {
             Some(Pedido::Cerrar) => self.cerrar_visor(),
             Some(Pedido::Eliminar) => self.eliminar(indice),
             Some(Pedido::Copiar) => {
-                if let Estado::Lista(imagen) = self.imagenes.entera(&self.capturas[indice]) {
+                if let Estado::Lista(imagen) = self.imagenes.entera(&captura) {
                     ui.ctx().copy_image((*imagen.pixeles).clone());
                     self.anunciar(ui.ctx(), "Imagen copiada".into(), false, false);
                 }
             }
             Some(Pedido::MostrarEnCarpeta) => {
-                self.acciones.push(Accion::MostrarEnCarpeta(self.capturas[indice].ruta.clone()));
+                self.acciones.push(Accion::MostrarEnCarpeta(captura.ruta));
+            }
+            Some(Pedido::NoSale) => {
+                self.jugadores.quitar_captura(&captura.nombre);
+                self.jugadores.actualizar(&self.capturas);
+                self.reajustar_visor();
             }
             None => {}
         }
@@ -567,12 +641,16 @@ impl App {
                 ui.add_space(10.0);
                 ui.label(negrita("CraftShots", 16.0));
                 ui.add_space(22.0);
-                // Avisa desde las demás pestañas de que la importación espera una respuesta.
+                // Avisa desde las demás pestañas de que hay algo que contestar.
                 let espera = |t: &TraerUi| matches!(t.fase, FaseTraer::Lista | FaseTraer::Terminada);
                 for (pestana, nombre) in Pestana::TODAS {
                     let activa = self.pestana == pestana;
-                    let marca =
-                        pestana == Pestana::Importar && !activa && self.estado.traer.as_ref().is_some_and(espera);
+                    let marca = !activa
+                        && match pestana {
+                            Pestana::Importar => self.estado.traer.as_ref().is_some_and(espera),
+                            Pestana::Jugadores => self.jugadores.preguntas() > 0,
+                            _ => false,
+                        };
                     if boton_pestana(ui, nombre, activa, marca) {
                         self.pestana = pestana;
                     }
@@ -681,7 +759,12 @@ impl App {
             return;
         }
         self.foto.cuadros += 1;
-        let cargado = !self.estado.configurado || (self.hay_lista && self.imagenes.al_dia());
+        // Mirar todas las capturas lleva un buen rato: la foto sale con lo que haya.
+        let empezada = *self.foto.empezada.get_or_insert_with(Instant::now);
+        let mirado = self.pestana != Pestana::Jugadores
+            || self.jugadores.al_dia()
+            || empezada.elapsed() > Duration::from_secs(15);
+        let cargado = !self.estado.configurado || (self.hay_lista && self.imagenes.al_dia() && mirado);
         let toca = match self.foto.desde {
             Some(desde) => desde.elapsed() >= Duration::from_secs(3),
             None => self.foto.cuadros >= 20 && cargado,
@@ -713,6 +796,7 @@ struct FotoDePrueba {
     /// Cuándo se enviaron las órdenes; se espera un poco a ver su efecto.
     desde: Option<Instant>,
     cuadros: u32,
+    empezada: Option<Instant>,
     pedida: bool,
     hecha: Arc<AtomicBool>,
 }
