@@ -36,6 +36,7 @@ In the viewer:
 | Delete | Del or the **Delete** button |
 | Undo a deletion | Ctrl+Z or **Undo** in the note |
 | Copy the image | Ctrl+C |
+| Show or hide the frames around the names | the eye button |
 | Fullscreen | F11 |
 | Back to the gallery | Esc |
 
@@ -52,8 +53,13 @@ name, and the page of each one has all their screenshots.
 
 It reads the names with the game's own font, so it works with Minecraft's normal
 font and not with packs that change it. A name partly covered by something is
-joined to whoever was around at that time, and whoever was around is searched
-for again in the screenshots where their name is hard to make out.
+joined to whoever was around at that time.
+
+Each name is kept with the place where it was read and how large it is. In the
+viewer, a thin frame around every one of them shows what made the screenshot
+count as someone's; the frames glow and fade very slowly so as not to get in the
+way, and the eye button in the bar hides them. Pointing at a frame says whose
+name it is, and pointing at a name over the bottom edge lights up its frame.
 
 If something is wrong: **Hide player** takes off the list a name that was not a
 player (a sign, a pet), and in the viewer, opened from a player, **… isn't
@@ -62,9 +68,10 @@ bottom edge are the players in that screenshot; click one to see all of theirs.
 
 Limits: a name that is always partly covered is not listed, because there is no
 telling who it is, and the game never draws your own name, so you are not in the
-list. The first time it takes a while with many screenshots; it runs in the
-background, with low priority and only while the window is open, and it carries
-on where it left off. No screenshot leaves your computer.
+list. Each screenshot is read once, in well under a tenth of a second on an
+ordinary computer; with many of them the first time still takes a moment. It
+runs in the background, with low priority and only while the window is open,
+and it carries on where it left off. No screenshot leaves your computer.
 
 Recognizing players by their skin lives in the `skins` branch for now.
 

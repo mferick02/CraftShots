@@ -1,13 +1,12 @@
-//! Looks at the screenshots and notes down who is in them. Can be used from several threads.
+//! Looks at the screenshots and notes down the names in them. Can be used from several threads.
 
 use std::path::Path;
 
-use crate::album::{Job, NameTag, Outcome};
+use crate::album::NameTag;
 use crate::font::Font;
 use crate::game_files::GameFiles;
-use crate::nametag::Searcher;
 use crate::picture::Picture;
-use crate::reader::{self, Reading};
+use crate::reader;
 
 /// Everything needed to recognize players.
 pub struct Analyzer {
@@ -25,30 +24,9 @@ impl Analyzer {
         self.font.is_some()
     }
 
-    /// Carries out a job with the screenshot in that file.
-    pub fn look(&self, path: &Path, job: Job) -> Outcome {
-        let mut outcome = Outcome { job, ..Outcome::default() };
-        if let (Some(font), Some(picture)) = (&self.font, Picture::open(path)) {
-            fill(&mut outcome, font, &picture);
-        }
-        outcome
-    }
-}
-
-fn fill(outcome: &mut Outcome, font: &Font, picture: &Picture) {
-    let tag = |r: Reading, searched: bool| NameTag { text: r.text, certainty: r.certainty, place: r.place, searched };
-    let brightness = picture.brightness();
-    if outcome.job.read {
-        let readings = reader::read(&brightness, font);
-        outcome.names.extend(readings.into_iter().map(|r| tag(r, false)));
-    }
-    if outcome.job.names.is_empty() {
-        return;
-    }
-    let mut searcher = Searcher::new(picture);
-    for name in &outcome.job.names {
-        let hits = searcher.above_heads(font, name);
-        let readings = hits.into_iter().filter_map(|place| reader::judge(&brightness, font, name, place));
-        outcome.names.extend(readings.map(|r| tag(r, true)));
+    /// The names floating in the screenshot of that file, each with its place.
+    pub fn look(&self, path: &Path) -> Vec<NameTag> {
+        let (Some(font), Some(picture)) = (&self.font, Picture::open(path)) else { return Vec::new() };
+        reader::read(&picture.brightness(), font).into_iter().map(NameTag::from).collect()
     }
 }

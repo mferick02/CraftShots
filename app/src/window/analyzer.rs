@@ -11,7 +11,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use craftshots_core::{Environment, Screenshot};
-use craftshots_players::album::{self, Album, Job, Outcome};
+use craftshots_players::album::{self, Album, NameTag};
 use craftshots_players::analysis::Analyzer;
 use craftshots_players::game_files::GameFiles;
 use craftshots_players::logs::KnownPlayers;
@@ -33,15 +33,6 @@ pub enum Phase {
     NoFont,
 }
 
-/// How much is left to look at.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Progress {
-    /// Screenshots whose names have not been read yet.
-    pub unread: usize,
-    /// Screenshots, read already, where someone in particular is being searched for.
-    pub searching: usize,
-}
-
 #[derive(Default)]
 struct BoardData {
     album: Album,
@@ -50,7 +41,8 @@ struct BoardData {
     paths: HashMap<String, PathBuf>,
     known_players: KnownPlayers,
     phase: Phase,
-    queue: VecDeque<Job>,
+    /// Screenshots that are yet to be read.
+    queue: VecDeque<String>,
     in_progress: usize,
     /// Changes every time any of the above changes.
     version: u64,
@@ -92,14 +84,15 @@ impl Analysis {
         lock(&self.board.data).phase
     }
 
-    pub fn progress(&self) -> Progress {
-        lock(&self.board.data).progress()
+    /// Screenshots whose names have not been read yet.
+    pub fn unread(&self) -> usize {
+        lock(&self.board.data).unread()
     }
 
     /// Nothing left to look at or to prepare.
     pub fn up_to_date(&self) -> bool {
         let d = lock(&self.board.data);
-        d.phase != Phase::Preparing && d.planned == d.version && d.progress() == Progress::default()
+        d.phase != Phase::Preparing && d.unread() == 0
     }
 
     /// Everyone found so far.
@@ -160,7 +153,7 @@ impl Board {
     }
 
     /// Waits until there is a screenshot to look at. `None` if it is time to finish.
-    fn next_job(&self) -> Option<(Job, PathBuf)> {
+    fn next_job(&self) -> Option<(String, PathBuf)> {
         let mut d = lock(&self.data);
         loop {
             if d.close {
@@ -182,9 +175,8 @@ impl BoardData {
         self.queue.clear();
     }
 
-    fn progress(&self) -> Progress {
-        let unread = self.paths.keys().filter(|name| !self.album.screenshots.contains_key(*name)).count();
-        Progress { unread, searching: if unread == 0 { self.queue.len() + self.in_progress } else { 0 } }
+    fn unread(&self) -> usize {
+        self.paths.keys().filter(|name| self.album.is_unread(name)).count()
     }
 
     fn list(&self) -> Vec<(&str, SystemTime)> {
@@ -195,21 +187,21 @@ impl BoardData {
         Registry::build(&self.album, &self.known_players, &self.list())
     }
 
-    /// The next screenshot to look at. What is worth looking for depends on what was found in the
-    /// others, so it is only thought over when everything planned is done.
-    fn next(&mut self) -> Option<(Job, PathBuf)> {
+    /// The next screenshot to read, the newest first, with its file.
+    fn next(&mut self) -> Option<(String, PathBuf)> {
         if self.queue.is_empty() && self.in_progress == 0 && self.planned != self.version {
-            self.queue = self.registry().jobs(&self.album, &self.list()).into();
+            let unread = self.screenshots.iter().map(|(name, _)| name).filter(|name| self.album.is_unread(name));
+            self.queue = unread.cloned().collect();
             self.planned = self.version;
         }
-        let job = self.queue.pop_front()?;
-        let path = self.paths.get(&job.screenshot)?.clone();
+        let screenshot = self.queue.pop_front()?;
+        let path = self.paths.get(&screenshot)?.clone();
         self.in_progress += 1;
-        Some((job, path))
+        Some((screenshot, path))
     }
 
-    fn record(&mut self, outcome: Outcome) {
-        self.album.record(outcome);
+    fn record(&mut self, screenshot: &str, names: Vec<NameTag>) {
+        self.album.record(screenshot, names);
         self.in_progress -= 1;
         self.version += 1;
         self.unsaved = true;
@@ -244,13 +236,11 @@ fn run_workers(board: &Board, env: &Environment, ctx: &egui::Context) {
         for _ in 0..threads {
             s.spawn(|| {
                 low_priority();
-                while let Some((job, path)) = board.next_job() {
-                    let duplicate = job.clone();
+                while let Some((screenshot, path)) = board.next_job() {
                     // One odd screenshot must not stop the analysis of the rest.
-                    let outcome = catch_unwind(AssertUnwindSafe(|| analyzer.look(&path, job)))
-                        .unwrap_or_else(|_| Outcome { job: duplicate, ..Outcome::default() });
+                    let names = catch_unwind(AssertUnwindSafe(|| analyzer.look(&path))).unwrap_or_default();
                     let mut d = lock(&board.data);
-                    d.record(outcome);
+                    d.record(&screenshot, names);
                     if d.saved_at.is_none_or(|t| t.elapsed() > SAVE_INTERVAL) {
                         board.save(&mut d);
                     }
@@ -277,10 +267,6 @@ fn low_priority() {
 
 #[cfg(test)]
 mod tests {
-    use craftshots_players::album::NameTag;
-    use craftshots_players::nametag::Hit;
-    use craftshots_players::reader::Certainty;
-
     use super::*;
 
     fn board(names: &[&str]) -> BoardData {
@@ -293,29 +279,23 @@ mod tests {
     }
 
     #[test]
-    fn reads_everything_before_searching_for_anyone() {
+    fn every_screenshot_is_read_once() {
         let mut d = board(&["c", "b", "a"]);
-        assert_eq!(d.progress(), Progress { unread: 3, searching: 0 });
+        assert_eq!(d.unread(), 3);
         let first = d.next().unwrap().0;
         let second = d.next().unwrap().0;
-        assert_eq!((first.screenshot.as_str(), second.screenshot.as_str()), ("c", "b"), "no two threads on the same");
-        let place = Hit { similarity: 0.99, x: 1.0, y: 1.0, scale: 3.0, width: 20.0 };
-        let anna = NameTag { text: "Anna".into(), certainty: Certainty::Alone, place, searched: false };
-        d.record(Outcome { job: first, names: vec![anna], ..Outcome::default() });
+        assert_eq!((first.as_str(), second.as_str()), ("c", "b"), "no two threads on the same");
+        d.record(&first, Vec::new());
         let third = d.next().unwrap().0;
-        assert!(third.read && d.next().is_none(), "the others are still busy: nothing new is planned yet");
-        d.record(Outcome { job: second, ..Outcome::default() });
-        assert!(d.next().is_none());
-        d.record(Outcome { job: third, ..Outcome::default() });
+        assert!(third == "a" && d.next().is_none());
+        d.record(&second, Vec::new());
+        d.record(&third, Vec::new());
+        assert!(d.next().is_none() && d.unread() == 0 && d.album.screenshots.len() == 3);
 
-        // Everything is read: Anna is searched for in the other two, once.
-        let mut searched = Vec::new();
-        while let Some((job, ..)) = d.next() {
-            assert_eq!((job.read, &job.names[..]), (false, &["Anna".to_string()][..]));
-            searched.push(job.screenshot.clone());
-            d.record(Outcome { job, ..Outcome::default() });
-        }
-        assert_eq!(searched, ["b", "a"]);
-        assert_eq!((d.progress(), d.planned), (Progress::default(), d.version));
+        // A new screenshot shows up: it is the only one left to read.
+        d.screenshots.insert(0, ("d".into(), SystemTime::UNIX_EPOCH));
+        d.paths.insert("d".into(), PathBuf::from("d"));
+        d.changed();
+        assert_eq!((d.unread(), d.next().map(|n| n.0)), (1, Some("d".to_string())));
     }
 }

@@ -8,14 +8,12 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::nametag::Hit;
-use crate::reader::Certainty;
+use crate::font::HEIGHT;
+use crate::reader::{Certainty, Reading};
 
 pub const FILE: &str = "players.json";
 /// Changes when screenshots are read better than before: they are all read again.
-const READER: u32 = 1;
-/// How much worse a name that was searched for may fit and still replace a name read there.
-const DOUBT: f32 = 0.04;
+const READER: u32 = 2;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -42,35 +40,36 @@ pub struct Correction {
 pub struct ScanRecord {
     /// Every name floating in the screenshot.
     pub names: Vec<NameTag>,
-    /// Players who were searched for one by one, because they were around when it was taken.
-    pub searched: BTreeSet<String>,
 }
 
+/// A name read in a screenshot.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NameTag {
     pub text: String,
     pub certainty: Certainty,
-    pub place: Hit,
-    /// It was not read: that name was searched for and it fits.
-    #[serde(default)]
-    pub searched: bool,
+    /// How well what is seen fits those letters, from 0 to 1.
+    pub similarity: f32,
+    /// Where the text is.
+    pub area: Area,
 }
 
-/// What there is to look for in a screenshot.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Job {
-    pub screenshot: String,
-    /// Read all the names. Otherwise it was done already.
-    pub read: bool,
-    /// Players to search for one by one.
-    pub names: Vec<String>,
+/// A rectangle of a screenshot, in its pixels, from its top left corner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Area {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
 }
 
-/// What was found when carrying out a job.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Outcome {
-    pub job: Job,
-    pub names: Vec<NameTag>,
+impl From<Reading> for NameTag {
+    fn from(r: Reading) -> NameTag {
+        // A tenth of a pixel is more than enough, and it keeps the file short.
+        let tenths = |v: f32| (v * 10.0).round() / 10.0;
+        let (width, height) = (r.place.width * r.place.scale, HEIGHT as f32 * r.place.scale);
+        let area = Area { x: tenths(r.place.x), y: tenths(r.place.y), width: tenths(width), height: tenths(height) };
+        NameTag { text: r.text, certainty: r.certainty, similarity: r.place.similarity, area }
+    }
 }
 
 impl Album {
@@ -101,72 +100,33 @@ impl Album {
         self.correct(player).not_in.insert(screenshot.into());
     }
 
-    /// Stores what was found.
-    pub fn record(&mut self, r: Outcome) {
-        let scan = self.screenshots.entry(r.job.screenshot).or_default();
-        scan.searched.extend(r.job.names);
-        for fresh in r.names {
-            if fresh.searched {
-                scan.add_searched(fresh);
-            } else {
-                scan.names.push(fresh);
-            }
-        }
+    /// Stores the names read in a screenshot.
+    pub fn record(&mut self, screenshot: &str, names: Vec<NameTag>) {
+        self.screenshots.insert(screenshot.into(), ScanRecord { names });
     }
-}
 
-impl ScanRecord {
-    /// A name that was searched for is worth more than what was read in the same place if it fits
-    /// the same or if it completes it.
-    fn add_searched(&mut self, fresh: NameTag) {
-        let overlaps = |t: &NameTag| {
-            let (a, b) = (&t.place, &fresh.place);
-            (a.y - b.y).abs() < 4.0 * a.scale.max(b.scale)
-                && a.x < b.x + b.width * b.scale
-                && b.x < a.x + a.width * a.scale
-        };
-        let worse = |t: &NameTag| {
-            fresh.text.contains(&t.text) || fresh.place.similarity >= t.place.similarity - DOUBT
-        };
-        if self.names.iter().filter(|t| overlaps(t)).all(worse) {
-            self.names.retain(|t| !overlaps(t));
-            self.names.push(fresh);
-        }
+    /// Whether that screenshot is yet to be read.
+    pub fn is_unread(&self, screenshot: &str) -> bool {
+        !self.screenshots.contains_key(screenshot)
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::nametag::Hit;
 
     pub fn tag(text: &str, x: f32, similarity: f32) -> NameTag {
-        let place = Hit { similarity, x, y: 50.0, scale: 3.0, width: text.len() as f32 * 6.0 };
-        NameTag { text: text.into(), certainty: Certainty::Alone, place, searched: false }
-    }
-
-    pub fn read(screenshot: &str, names: Vec<NameTag>) -> Outcome {
-        let job = Job { screenshot: screenshot.into(), read: true, ..Job::default() };
-        Outcome { job, names, ..Outcome::default() }
-    }
-
-    fn searched(text: &str, x: f32, similarity: f32) -> Outcome {
-        let job = Job { screenshot: "one.png".into(), names: vec![text.into()], ..Job::default() };
-        Outcome { job, names: vec![NameTag { searched: true, ..tag(text, x, similarity) }], ..Outcome::default() }
-    }
-
-    fn texts(album: &Album) -> Vec<&str> {
-        album.screenshots["one.png"].names.iter().map(|t| t.text.as_str()).collect()
+        let area = Area { x, y: 50.0, width: text.len() as f32 * 18.0, height: 24.0 };
+        NameTag { text: text.into(), certainty: Certainty::Alone, similarity, area }
     }
 
     #[test]
-    fn a_name_that_was_searched_for_completes_what_was_read() {
-        let mut album = Album::default();
-        album.record(read("one.png", vec![tag("na_77", 40.0, 0.95), tag("Bruno", 900.0, 0.99)]));
-        album.record(searched("Anna_77", 10.0, 0.80));
-        assert_eq!(texts(&album), ["Bruno", "Anna_77"]);
-        album.record(searched("Brumo", 900.0, 0.85));
-        assert_eq!(texts(&album), ["Bruno", "Anna_77"], "what was read fits clearly better");
-        assert_eq!(album.screenshots["one.png"].searched.len(), 2);
+    fn keeps_where_each_name_is_and_how_large() {
+        let place = Hit { similarity: 0.9, x: 100.04, y: 50.0, scale: 2.5, width: 23.0 };
+        let tag = NameTag::from(Reading { text: "Anna".into(), place, certainty: Certainty::Alone });
+        assert_eq!(tag.area, Area { x: 100.0, y: 50.0, width: 57.5, height: 20.0 });
+        assert_eq!((tag.text.as_str(), tag.similarity), ("Anna", 0.9));
     }
 
     #[test]
@@ -174,7 +134,9 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join(FILE);
         let mut album = Album::load(&file);
-        album.record(read("one.png", vec![tag("Anna", 1.0, 0.9)]));
+        assert!(album.is_unread("one.png"));
+        album.record("one.png", vec![tag("Anna", 1.0, 0.9)]);
+        assert!(!album.is_unread("one.png"));
         album.set_hidden("Bruno", true);
         album.remove_screenshot("Anna", "two.png");
         album.save(&file).unwrap();

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use craftshots_core::{Environment, Screenshot};
 use craftshots_players::album::Album;
-use craftshots_players::registry::{Player, Registry};
+use craftshots_players::registry::{Mark, Player, Registry};
 use eframe::egui;
 use egui::{
     Align, Align2, CornerRadius, CursorIcon, FontId, Key, Layout, Rect, RichText, Role, Sense, Stroke, StrokeKind, Ui,
@@ -17,7 +17,7 @@ use egui::{
 };
 
 use crate::common::{number, screenshots as count_text};
-use super::analyzer::{Analysis, Phase, Progress};
+use super::analyzer::{Analysis, Phase};
 use super::gallery::Gallery;
 use super::images::Images;
 use super::style::{self, MARGIN, bold, column, dim, icon};
@@ -112,6 +112,11 @@ impl Players {
     pub fn present_in(&self, screenshot: &str) -> Vec<String> {
         let present = self.registry.players.iter().filter(|p| p.screenshots.contains(screenshot));
         present.map(|p| p.name.clone()).collect()
+    }
+
+    /// The names read in that screenshot that say who is in it, each with its place.
+    pub fn marks_in(&self, screenshot: &str) -> &[Mark] {
+        self.registry.marks(screenshot)
     }
 
     /// That player is not in that screenshot.
@@ -211,16 +216,11 @@ impl Players {
 
     /// How much is left to look at.
     fn progress(&self, ui: &mut Ui, total: usize) {
-        let text = match (self.analysis.phase(), self.analysis.progress()) {
+        let text = match (self.analysis.phase(), self.analysis.unread()) {
             (Phase::Preparing, _) => "Getting ready to read the names…".to_string(),
             (Phase::NoFont, _) => return,
-            (_, Progress { unread: 0, searching: 0 }) => "Every screenshot has been checked".to_string(),
-            (_, Progress { unread: 0, searching }) => {
-                ui.add(egui::Spinner::new().size(14.0));
-                ui.add_space(4.0);
-                format!("Looking closer at {}", count_text(searching))
-            }
-            (_, Progress { unread, .. }) => {
+            (_, 0) => "Every screenshot has been checked".to_string(),
+            (_, unread) => {
                 ui.add(style::progress(total - unread.min(total), total).desired_width(140.0));
                 ui.add_space(6.0);
                 format!("{} left", count_text(unread))

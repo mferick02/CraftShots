@@ -43,7 +43,7 @@ impl Picture {
     /// How light each area is: the highest channel of each pixel, so that coloured letters count as
     /// much as white ones.
     pub fn brightness(&self) -> Plane {
-        let data = self.rgb.chunks_exact(3).map(|p| p[0].max(p[1]).max(p[2]) as f32).collect();
+        let data = self.rgb.chunks_exact(3).map(|p| p[0].max(p[1]).max(p[2])).collect();
         Plane { width: self.width, height: self.height, data }
     }
 }
@@ -52,10 +52,20 @@ impl Picture {
 pub struct Plane {
     pub width: usize,
     pub height: usize,
-    pub data: Vec<f32>,
+    pub data: Vec<u8>,
 }
 
 impl Plane {
+    /// The brightness of a pixel.
+    pub fn at(&self, x: usize, y: usize) -> f32 {
+        self.data[y * self.width + x] as f32
+    }
+
+    /// The sum of a stretch of a row.
+    pub fn sum(&self, y: usize, columns: std::ops::Range<usize>) -> f32 {
+        self.data[y * self.width..][columns].iter().map(|v| *v as u32).sum::<u32>() as f32
+    }
+
     /// Half as wide and half as high, with the mean of every four pixels.
     pub fn half(&self) -> Plane {
         let (width, height) = (self.width / 2, self.height / 2);
@@ -63,7 +73,8 @@ impl Plane {
         for y in 0..height {
             let a = &self.data[2 * y * self.width..][..2 * width];
             let b = &self.data[(2 * y + 1) * self.width..][..2 * width];
-            data.extend(a.chunks_exact(2).zip(b.chunks_exact(2)).map(|(a, b)| (a[0] + a[1] + b[0] + b[1]) * 0.25));
+            let mean = |(a, b): (&[u8], &[u8])| ((a[0] as u16 + a[1] as u16 + b[0] as u16 + b[1] as u16 + 2) / 4) as u8;
+            data.extend(a.chunks_exact(2).zip(b.chunks_exact(2)).map(mean));
         }
         Plane { width, height, data }
     }

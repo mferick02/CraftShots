@@ -12,7 +12,9 @@ pub const HEIGHT: usize = 8;
 pub struct Font {
     glyphs: [[u8; HEIGHT]; 128],
     widths: [u8; 128],
-    /// The same drawings by columns: bit 0 is the pixel at the top.
+    /// Every different column there is in the drawings: bit 0 is the pixel at the top.
+    drawings: Vec<u8>,
+    /// Each character as a row of those columns, by their position in `drawings`.
     columns: Vec<(char, Vec<u8>)>,
 }
 
@@ -45,7 +47,7 @@ impl Font {
         }
         // A resource pack may have it larger: the centre of each pixel is looked at.
         let step = cell / HEIGHT;
-        let mut font = Font { glyphs: [[0; HEIGHT]; 128], widths: [0; 128], columns: Vec::new() };
+        let mut font = Font { glyphs: [[0; HEIGHT]; 128], widths: [0; 128], drawings: Vec::new(), columns: Vec::new() };
         for c in 33..127 {
             let (cx, cy) = ((c % 16) * cell, (c / 16) * cell);
             for y in 0..HEIGHT {
@@ -59,18 +61,30 @@ impl Font {
             }
         }
         font.widths[b' ' as usize] = 3;
-        font.columns = font.by_columns();
+        font.split_in_columns();
         Some(font)
     }
 
-    fn by_columns(&self) -> Vec<(char, Vec<u8>)> {
-        let column = |glyph: &[u8; HEIGHT], x: usize| {
+    fn split_in_columns(&mut self) {
+        let column = |glyph: &[u8; HEIGHT], x: usize| -> u8 {
             glyph.iter().enumerate().map(|(y, row)| (row >> x & 1) << y).sum()
         };
-        self.glyphs().map(|(c, glyph, width)| (c, (0..width).map(|x| column(glyph, x)).collect())).collect()
+        let glyphs: Vec<(char, Vec<u8>)> =
+            self.glyphs().map(|(c, glyph, width)| (c, (0..width).map(|x| column(glyph, x)).collect())).collect();
+        let mut drawings: Vec<u8> = glyphs.iter().flat_map(|(_, columns)| columns.iter().copied()).collect();
+        drawings.sort_unstable();
+        drawings.dedup();
+        let position = |d: &u8| drawings.binary_search(d).unwrap_or(0) as u8;
+        self.columns = glyphs.iter().map(|(c, columns)| (*c, columns.iter().map(position).collect())).collect();
+        self.drawings = drawings;
     }
 
-    /// Every character with its columns.
+    /// Every different column in the font: bit 0 is the pixel at the top.
+    pub fn drawings(&self) -> &[u8] {
+        &self.drawings
+    }
+
+    /// Every character as its columns, each one by its position in [`Font::drawings`].
     pub fn columns(&self) -> impl Iterator<Item = (char, &[u8])> {
         self.columns.iter().map(|(c, drawing)| (*c, drawing.as_slice()))
     }
@@ -108,7 +122,7 @@ pub mod tests {
 
     /// A made-up font for the tests: each character is a different 5 × 7 drawing.
     pub fn made_up() -> Font {
-        let mut font = Font { glyphs: [[0; HEIGHT]; 128], widths: [0; 128], columns: Vec::new() };
+        let mut font = Font { glyphs: [[0; HEIGHT]; 128], widths: [0; 128], drawings: Vec::new(), columns: Vec::new() };
         for c in 33..127usize {
             let mut random = (c as u32).wrapping_mul(2_654_435_761);
             for y in 0..7 {
@@ -121,7 +135,7 @@ pub mod tests {
             font.widths[c] = 5;
         }
         font.widths[b' ' as usize] = 3;
-        font.columns = font.by_columns();
+        font.split_in_columns();
         font
     }
 

@@ -5,8 +5,7 @@ use std::sync::mpsc::channel;
 
 use egui::{Event, PointerButton, Pos2, RawInput, pos2};
 
-use craftshots_players::album::{Job, NameTag, Outcome};
-use craftshots_players::nametag::Hit;
+use craftshots_players::album::{Area, NameTag};
 use craftshots_players::reader::Certainty;
 
 use super::*;
@@ -299,15 +298,14 @@ impl Bench {
 
     /// Notes down those names in a screenshot, as the analysis would do.
     fn read_names(&mut self, screenshot: &str, names: &[&str]) {
-        let tag = |text: &&str| NameTag {
+        let tag = |(i, text): (usize, &&str)| NameTag {
             text: text.to_string(),
             certainty: Certainty::Alone,
-            place: Hit { similarity: 0.98, x: 10.0, y: 5.0, scale: 1.5, width: 10.0 },
-            searched: false,
+            similarity: 0.98,
+            area: Area { x: 10.0, y: 5.0 + 20.0 * i as f32, width: 6.0 * text.len() as f32, height: 8.0 },
         };
-        let job = Job { screenshot: screenshot.into(), read: true, ..Job::default() };
-        let names = names.iter().map(tag).collect();
-        self.players().change(|album| album.record(Outcome { job, names }));
+        let names = names.iter().enumerate().map(tag).collect();
+        self.players().change(|album| album.record(screenshot, names));
     }
 
     /// The names on the screen, in the order in which they are drawn.
@@ -370,6 +368,28 @@ fn the_viewer_says_who_is_there_and_takes_to_their_page() {
     b.press("Bruno");
     assert!(b.app.viewer.is_none() && b.app.tab == Tab::Players);
     assert_eq!(b.app.players.opened.as_deref(), Some("Bruno"));
+}
+
+#[test]
+fn the_viewer_frames_the_names_that_were_read() {
+    let mut b = Bench::new(&[A, B]);
+    b.read_names(B, &["Anna", "Bruno"]);
+    b.app.open_viewer(0);
+    let frames = ["Anna was read here", "Bruno was read here"];
+    // The image is opened by another thread: the frames come with it.
+    for _ in 0..300 {
+        if !b.visible(&frames).is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(b.visible(&frames), frames);
+    b.press("Hide the frames around the names that were read");
+    assert!(b.visible(&frames).is_empty());
+    b.press("Frame the names that were read");
+    assert_eq!(b.visible(&frames), frames, "and they are back");
+    b.pressed_key(Key::ArrowRight);
+    assert!(b.visible(&frames).is_empty(), "nobody was read in the other screenshot");
 }
 
 #[test]

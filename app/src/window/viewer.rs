@@ -2,12 +2,16 @@
 //! Always dark, so that the image stands out.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use craftshots_core::Screenshot;
+use craftshots_players::album::Area;
+use craftshots_players::registry::Mark;
 use eframe::egui;
 use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, Event, FontId, Key, Layout, Modifiers, Rect, RichText, Role,
-    Sense, Stroke, TextWrapMode, Theme, Ui, UiBuilder, Vec2, ViewportCommand, WidgetInfo, pos2, vec2,
+    Sense, Stroke, StrokeKind, TextWrapMode, Theme, Ui, UiBuilder, Vec2, ViewportCommand, WidgetInfo, pos2, vec2,
 };
 
 use crate::common::{file_size, number};
@@ -19,6 +23,10 @@ const BAR_HEIGHT: f32 = 56.0;
 const MAX_SCALE: f32 = 8.0;
 /// In fullscreen, the controls hide after this long without moving the mouse.
 const HIDE_AFTER: f32 = 2.5;
+/// Seconds the frames around the names take to glow and fade again: slow, so as not to distract.
+const BREATH: f64 = 3.2;
+/// Whether the names that were read are framed. It is kept from one screenshot to the next.
+static MARKS_SHOWN: AtomicBool = AtomicBool::new(true);
 
 pub struct Viewer {
     pub index: usize,
@@ -29,6 +37,8 @@ pub struct Viewer {
     zoom: f32,
     /// Centre of the image relative to the centre of the window.
     offset: Vec2,
+    /// The player whose name is pointed at below: their frame stands out.
+    pointed: Option<String>,
 }
 
 /// What the user asks for from the viewer.
@@ -46,7 +56,7 @@ pub enum Order {
 
 impl Viewer {
     pub fn new(index: usize, screenshot: &Screenshot, player: Option<String>) -> Viewer {
-        Viewer { index, player, path: screenshot.path.clone(), zoom: 1.0, offset: Vec2::ZERO }
+        Viewer { index, player, path: screenshot.path.clone(), zoom: 1.0, offset: Vec2::ZERO, pointed: None }
     }
 
     /// Moves to another screenshot, without leaving the list.
@@ -70,12 +80,13 @@ impl Viewer {
         true
     }
 
-    /// `players` are the ones in the visible screenshot.
+    /// `players` are the ones in the visible screenshot, and `marks` where their names were read.
     pub fn show(
         &mut self,
         ui: &mut Ui,
         screenshots: &[Screenshot],
         players: &[String],
+        marks: &[Mark],
         images: &mut Images,
     ) -> Option<Order> {
         ui.set_style(ui.ctx().style_of(Theme::Dark));
@@ -95,10 +106,15 @@ impl Viewer {
                 images.full(c);
             }
         }
+        let settled = ui.input(|i| i.pointer.time_since_last_movement());
+        let hidden = is_complete && !ui.rect_contains_pointer(bar) && settled > HIDE_AFTER;
         let mut list = None;
         match full {
             State::Ready(image) => {
-                self.canvas(ui, area, &image);
+                let rect = self.canvas(ui, area, &image);
+                if !hidden && MARKS_SHOWN.load(Ordering::Relaxed) {
+                    self.marks(ui, area, rect, &image, marks);
+                }
                 list = Some(image);
             }
             State::Loading => match images.ready_thumbnail(screenshot) {
@@ -119,9 +135,7 @@ impl Viewer {
             }
         }
 
-        let settled = ui.input(|i| i.pointer.time_since_last_movement());
-        let over_bar = ui.rect_contains_pointer(bar);
-        if is_complete && !over_bar && settled > HIDE_AFTER {
+        if hidden {
             ui.ctx().set_cursor_icon(CursorIcon::None);
             return order;
         }
@@ -135,12 +149,13 @@ impl Viewer {
             self.go_to(self.index + 1, screenshots);
         }
         // They are those of the screenshot that was visible, not of the one just moved to.
-        if screenshots[self.index].path == screenshot.path
-            && let Some(player) = player_chips(ui, area, players)
-        {
-            order = Some(Order::OpenPlayer(player));
+        if screenshots[self.index].path == screenshot.path {
+            let (clicked, pointed) = player_chips(ui, area, players);
+            self.pointed = pointed;
+            order = clicked.map(Order::OpenPlayer).or(order);
         }
-        order = self.bar(ui, bar, area, screenshot, screenshots.len(), list.as_ref()).or(order);
+        let marked = list.as_ref().filter(|_| !marks.is_empty());
+        order = self.bar(ui, bar, area, screenshot, screenshots.len(), list.as_ref(), marked.is_some()).or(order);
         order
     }
 
@@ -175,8 +190,8 @@ impl Viewer {
         }
     }
 
-    /// The image, with the wheel to zoom and the mouse to move it.
-    fn canvas(&mut self, ui: &mut Ui, area: Rect, image: &FullImage) {
+    /// The image, with the wheel to zoom and the mouse to move it. Returns where it is drawn.
+    fn canvas(&mut self, ui: &mut Ui, area: Rect, image: &FullImage) -> Rect {
         let response = ui.interact(area, ui.scope_id().with("canvas"), Sense::click_and_drag());
         let pointer = response.hover_pos().map_or(Vec2::ZERO, |p| p - area.center());
         if response.hovered() {
@@ -204,6 +219,43 @@ impl Viewer {
         self.offset = limit_offset(self.offset, size, area.size());
         let rect = Rect::from_center_size(area.center() + self.offset, size);
         ui.painter_at(area).image(image.texture.id(), rect, UV, Color32::WHITE);
+        rect
+    }
+
+    /// A soft frame around every name that was read, to show why the screenshot counts as
+    /// someone's. They glow and fade very slowly; the one under the pointer, or whose player is
+    /// pointed at below, stands out.
+    fn marks(&self, ui: &mut Ui, area: Rect, image_at: Rect, image: &FullImage, marks: &[Mark]) {
+        if marks.is_empty() {
+            return;
+        }
+        let time = ui.input(|i| i.time);
+        let breath = (0.5 - 0.5 * (time * std::f64::consts::TAU / BREATH).cos()) as f32;
+        let painter = ui.painter_at(area);
+        for (i, mark) in marks.iter().enumerate() {
+            let rect = framed(image_at, image.original, &mark.area);
+            if !rect.intersects(area) {
+                continue;
+            }
+            // Only pointing at it counts: clicks and drags are still for the image.
+            let response = ui.interact(rect, ui.scope_id().with(("mark", i)), Sense::hover());
+            response.widget_info(|| WidgetInfo::labeled(Role::Image, true, format!("{} was read here", mark.player)));
+            let stands_out = response.hovered() || self.pointed.as_deref() == Some(mark.player.as_str());
+            let glow = if stands_out { 1.0 } else { 0.3 + 0.3 * breath };
+            let rect = rect.expand(if stands_out { 1.0 } else { breath });
+            let radius = CornerRadius::same(5);
+            let white = |alpha: f32| Color32::from_white_alpha(alpha as u8);
+            painter.rect_filled(rect, radius, white(8.0 + 18.0 * glow));
+            // A dark line under the light one: it shows over the sky as well as over a cave.
+            let shadow = Color32::from_black_alpha((70.0 * glow) as u8);
+            painter.rect_stroke(rect, radius, Stroke::new(3.0, shadow), StrokeKind::Middle);
+            painter.rect_stroke(rect, radius, Stroke::new(1.5, white(230.0 * glow)), StrokeKind::Middle);
+            response.on_hover_text(format!("{}: their name was read here", mark.player));
+        }
+        // Nothing moves while the window is not the one in use: it costs nothing in the background.
+        if ui.input(|i| i.focused) {
+            ui.ctx().request_repaint_after(Duration::from_millis(50));
+        }
     }
 
     /// Multiplies the zoom keeping still the point of the image under `anchor` (measured from the
@@ -228,6 +280,7 @@ impl Viewer {
         screenshot: &Screenshot,
         total: usize,
         image: Option<&FullImage>,
+        marked: bool,
     ) -> Option<Order> {
         let mut order = None;
         let is_complete = is_fullscreen(ui.ctx());
@@ -269,6 +322,17 @@ impl Viewer {
             }
             if style::icon_button(ui, icon::FOLDER, "Show in folder").clicked() {
                 order = Some(Order::ShowInFolder);
+            }
+            if marked {
+                let shown = MARKS_SHOWN.load(Ordering::Relaxed);
+                let (bitmap, hint) = if shown {
+                    (icon::MARKS, "Hide the frames around the names that were read")
+                } else {
+                    (icon::NO_MARKS, "Frame the names that were read")
+                };
+                if style::icon_button(ui, bitmap, hint).clicked() {
+                    MARKS_SHOWN.store(!shown, Ordering::Relaxed);
+                }
             }
             if let Some(image) = image {
                 if style::icon_button(ui, icon::COPY, "Copy image (Ctrl+C)").clicked() {
@@ -323,18 +387,28 @@ fn fitted(area: Rect, image: &FullImage) -> Vec2 {
     size * (area.width() / size.x).min(area.height() / size.y)
 }
 
+/// Where on the screen the frame around a text of the image goes: a little apart from the letters,
+/// more so the larger they are.
+fn framed(image_at: Rect, original: [u32; 2], area: &Area) -> Rect {
+    let scale = image_at.width() / original[0].max(1) as f32;
+    let text = Rect::from_min_size(image_at.min + vec2(area.x, area.y) * scale, vec2(area.width, area.height) * scale);
+    // Letters are eight pixels of the font tall: one of them, and a bit more for the small ones.
+    text.expand(text.height() / 8.0 + 3.0)
+}
+
 /// Keeps the image from leaving the edges: it only moves along the side on which it does not fit.
 fn limit_offset(offset: Vec2, image: Vec2, area: Vec2) -> Vec2 {
     let excess = ((image - area) / 2.0).max(Vec2::ZERO);
     offset.clamp(-excess, excess)
 }
 
-/// The names of whoever is in the screenshot, over its bottom edge. Returns the one clicked.
-fn player_chips(ui: &mut Ui, area: Rect, players: &[String]) -> Option<String> {
+/// The names of whoever is in the screenshot, over its bottom edge. Returns the one clicked and the
+/// one pointed at.
+fn player_chips(ui: &mut Ui, area: Rect, players: &[String]) -> (Option<String>, Option<String>) {
     /// In a crowd, the most frequent ones: they come first.
     const MOST: usize = 12;
     const HEIGHT: f32 = 28.0;
-    let mut clicked = None;
+    let (mut clicked, mut pointed) = (None, None);
     let mut corner = pos2(area.left() + 16.0, area.bottom() - 16.0 - HEIGHT);
     for name in players.iter().take(MOST) {
         let text = ui.painter().layout_no_wrap(name.clone(), FontId::proportional(13.5), Color32::WHITE);
@@ -346,6 +420,9 @@ fn player_chips(ui: &mut Ui, area: Rect, players: &[String]) -> Option<String> {
         let response = ui.interact(rect, ui.scope_id().with(("player", name)), Sense::click());
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
         let hovered = response.hovered() || response.has_focus();
+        if hovered {
+            pointed = Some(name.clone());
+        }
         let fill = Color32::from_black_alpha(if hovered { 220 } else { 150 });
         ui.painter().rect_filled(rect, CornerRadius::same(14), fill);
         ui.painter().galley(rect.center() - text.size() / 2.0, text, Color32::WHITE);
@@ -355,7 +432,7 @@ fn player_chips(ui: &mut Ui, area: Rect, players: &[String]) -> Option<String> {
         }
         corner.x += size.x + 6.0;
     }
-    clicked
+    (clicked, pointed)
 }
 
 /// Round button to change screenshot, on the left or right edge.
@@ -389,4 +466,22 @@ pub fn is_fullscreen(ctx: &egui::Context) -> bool {
 
 pub fn toggle_fullscreen(ctx: &egui::Context) {
     ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!is_fullscreen(ctx)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_frame_of_a_name_follows_the_image() {
+        // A 1920 × 1080 screenshot drawn at half its size, starting at (100, 50).
+        let image_at = Rect::from_min_size(pos2(100.0, 50.0), vec2(960.0, 540.0));
+        let area = Area { x: 200.0, y: 400.0, width: 120.0, height: 32.0 };
+        let frame = framed(image_at, [1920, 1080], &area);
+        assert_eq!(frame, Rect::from_min_max(pos2(195.0, 245.0), pos2(265.0, 271.0)));
+        // Zoomed in four times and moved: it grows and moves with it.
+        let closer = Rect::from_min_size(pos2(-500.0, -300.0), vec2(3840.0, 2160.0));
+        let frame = framed(closer, [1920, 1080], &area);
+        assert_eq!((frame.min, frame.size()), (pos2(-111.0, 489.0), vec2(262.0, 86.0)));
+    }
 }

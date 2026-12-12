@@ -588,8 +588,9 @@ impl App {
         }
         let Some(viewer) = self.viewer.as_mut() else { return };
         let list = if viewer.player.is_some() { &self.players.screenshots } else { &self.screenshots };
-        let players = list.get(viewer.index).map(|c| self.players.present_in(&c.name)).unwrap_or_default();
-        let order = viewer.show(ui, list, &players, &mut self.images);
+        let shown = list.get(viewer.index).map(|c| c.name.as_str()).unwrap_or_default();
+        let (players, marks) = (self.players.present_in(shown), self.players.marks_in(shown));
+        let order = viewer.show(ui, list, &players, marks, &mut self.images);
         let index = viewer.index;
         let screenshot = list[index].clone();
         match order {

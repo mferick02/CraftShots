@@ -1,29 +1,19 @@
-//! Searches for a name written above a player's head.
+//! Tells the name floating above a player from the other texts on the screen.
 //!
-//! The game always draws those names facing the camera and with the same font; only the place and
-//! the size change. So it is enough to compare the drawn name, at every possible size, with every
-//! position of the screenshot, and keep the very close matches.
+//! The game draws those names facing the camera, with the font of everything else. What sets them
+//! apart is where they are and what is around them: no shadow, no other lines of text, and nothing
+//! written right beside them.
 
-use rustfft::num_complex::Complex32;
-use serde::{Deserialize, Serialize};
-
-use crate::fft::{Transform, smooth_size};
 use crate::font::{Bitmap, Font, HEIGHT};
-use crate::picture::{Picture, Plane};
+use crate::picture::Plane;
 
-/// Least similarity (from 0 to 1) to consider a name found.
-pub const THRESHOLD: f32 = 0.67;
-/// Times the picture is halved: each time, names twice as large are searched for.
-const LEVELS: usize = 4;
-/// Sizes tried at each level, from 1 to 2 pixels per font pixel.
-const SIZES: usize = 18;
 /// Font pixels from one line to the next in the game's texts.
 const LINE_PITCH: isize = 9;
 /// Below this contrast nothing can be made out.
 const MIN_CONTRAST: f32 = 4.0;
 
-/// A name found in a screenshot.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// Where a text is in a screenshot and how well what is seen there fits it.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {
     pub similarity: f32,
     /// Top left corner of the text, in pixels of the screenshot.
@@ -33,156 +23,6 @@ pub struct Hit {
     pub scale: f32,
     /// Width of the text, in font pixels.
     pub width: f32,
-}
-
-/// The picture at one size, ready to compare boxes with all its positions.
-pub(crate) struct Level {
-    pub reduction: f32,
-    width: usize,
-    height: usize,
-    transform: Transform,
-    spectrum: Vec<Complex32>,
-    /// Running sums of the brightness and of its square, for the mean and the contrast of any box.
-    sum: Vec<f64>,
-    squares: Vec<f64>,
-}
-
-/// A screenshot prepared to search for one or several names in it.
-pub struct Searcher {
-    brightness: Plane,
-    pub(crate) levels: Vec<Level>,
-    pub(crate) template: Vec<Complex32>,
-}
-
-impl Searcher {
-    pub fn new(picture: &Picture) -> Searcher {
-        let brightness = picture.brightness();
-        let mut levels = vec![Level::new(&brightness, 1.0)];
-        let mut plane = brightness.half();
-        while levels.len() < LEVELS && plane.width >= 32 && plane.height >= 32 {
-            levels.push(Level::new(&plane, (1 << levels.len()) as f32));
-            plane = plane.half();
-        }
-        let largest = levels.iter().map(|n| n.spectrum.len()).max().unwrap_or(0);
-        Searcher { brightness, levels, template: vec![Complex32::default(); largest] }
-    }
-
-    /// The places where that name floats above someone, leaving out the chat and other texts on
-    /// screen.
-    pub fn above_heads(&mut self, font: &Font, name: &str) -> Vec<Hit> {
-        let Some(bitmap) = font.render(name) else { return Vec::new() };
-        let mut hits = self.search(font, name);
-        hits.retain(|h| floats(&self.brightness, font, &bitmap, h));
-        hits
-    }
-
-    /// The places in the screenshot where that name is written, from the clearest to the most
-    /// doubtful.
-    pub fn search(&mut self, font: &Font, name: &str) -> Vec<Hit> {
-        let Some(bitmap) = font.render(name) else { return Vec::new() };
-        let mut hits = Vec::new();
-        for level in &mut self.levels {
-            for t in 0..SIZES {
-                let scale = 2f32.powf(t as f32 / SIZES as f32);
-                level.compare(&bitmap, scale, &mut self.template, &mut hits);
-            }
-        }
-        deduplicate(hits)
-    }
-}
-
-impl Level {
-    fn new(plane: &Plane, reduction: f32) -> Level {
-        let mut transform = Transform::new(smooth_size(plane.width), smooth_size(plane.height));
-        let mut spectrum = vec![Complex32::default(); transform.spectrum_len()];
-        transform.forward(&plane.data, plane.width, &mut spectrum);
-        let accumulate = |f: fn(f64) -> f64| {
-            let w = plane.width + 1;
-            let mut s = vec![0.0; w * (plane.height + 1)];
-            for y in 0..plane.height {
-                let mut row = 0.0;
-                for x in 0..plane.width {
-                    row += f(plane.data[y * plane.width + x] as f64);
-                    s[(y + 1) * w + x + 1] = s[y * w + x + 1] + row;
-                }
-            }
-            s
-        };
-        Level {
-            reduction,
-            width: plane.width,
-            height: plane.height,
-            spectrum,
-            sum: accumulate(|v| v),
-            squares: accumulate(|v| v * v),
-            transform,
-        }
-    }
-
-    fn compare(&mut self, bitmap: &Bitmap, scale: f32, work: &mut [Complex32], hits: &mut Vec<Hit>) {
-        let (template, w, h) = enlarge(bitmap, scale);
-        let reduction = self.reduction;
-        self.correlate(template, (w, h), THRESHOLD, work, |similarity, x, y| {
-            hits.push(Hit {
-                similarity,
-                x: (x as f32 + scale) * reduction,
-                y: (y as f32 + scale) * reduction,
-                scale: scale * reduction,
-                width: bitmap.width as f32,
-            });
-        });
-    }
-
-    /// Compares the template with every position of the picture and reports those that are at least
-    /// `threshold` similar (from 0 to 1), regardless of brightness.
-    pub fn correlate(
-        &mut self,
-        mut template: Vec<f32>,
-        (w, h): (usize, usize),
-        threshold: f32,
-        work: &mut [Complex32],
-        mut on_hit: impl FnMut(f32, usize, usize),
-    ) {
-        if w >= self.width || h >= self.height {
-            return;
-        }
-        let n = (w * h) as f32;
-        let mean = template.iter().sum::<f32>() / n;
-        template.iter_mut().for_each(|v| *v -= mean);
-        let norm = template.iter().map(|v| v * v).sum::<f32>().sqrt();
-        if norm <= 0.0 {
-            return;
-        }
-
-        let work = &mut work[..self.spectrum.len()];
-        self.transform.forward(&template, w, work);
-        for (t, e) in work.iter_mut().zip(&self.spectrum) {
-            *t = e * t.conj();
-        }
-        let (useful_x, useful_y) = (self.width - w + 1, self.height - h + 1);
-        let total = (self.transform.width * self.transform.height) as f32;
-        let step = self.width + 1;
-        let (sum, squares) = (&self.sum, &self.squares);
-        let minimum = n * MIN_CONTRAST;
-        self.transform.inverse(work, useful_y, |y, row| {
-            let (a, b) = (y * step, (y + h) * step);
-            let box_sum = |s: &[f64], x: usize| s[b + x + w] - s[b + x] - s[a + x + w] + s[a + x];
-            for (x, v) in row[..useful_x].iter().enumerate() {
-                let v = v / (total * norm);
-                // Almost everything is discarded here, without working out the contrast of the
-                // area.
-                if v < threshold * minimum.sqrt() {
-                    continue;
-                }
-                let s = box_sum(sum, x);
-                let variance = (box_sum(squares, x) - s * s / n as f64) as f32;
-                let similarity = v / variance.max(minimum).sqrt();
-                if similarity >= threshold {
-                    on_hit(similarity, x, y);
-                }
-            }
-        });
-    }
 }
 
 /// Whether a text floats in the world instead of being part of the interface.
@@ -262,7 +102,7 @@ fn between_lines(brightness: &Plane, h: &Hit) -> bool {
         let point = |x: usize| {
             let px = left + x as f32 * h.scale;
             let inside = px >= 0.0 && py >= 0.0 && px < brightness.width as f32 && py < brightness.height as f32;
-            inside.then(|| brightness.data[py as usize * brightness.width + px as usize])
+            inside.then(|| brightness.at(px as usize, py as usize))
         };
         (0..h.width as usize).filter_map(point).collect()
     };
@@ -307,7 +147,7 @@ fn font_pixel(brightness: &Plane, x: f32, y: f32, side: f32) -> Option<f32> {
     };
     let (columns, rows) = (slice(x, brightness.width)?, slice(y, brightness.height)?);
     let n = (columns.len() * rows.len()) as f32;
-    Some(rows.map(|y| brightness.data[y * brightness.width..][columns.clone()].iter().sum::<f32>()).sum::<f32>() / n)
+    Some(rows.map(|y| brightness.sum(y, columns.clone())).sum::<f32>() / n)
 }
 
 #[derive(Default)]
@@ -333,81 +173,50 @@ impl Mean {
     }
 }
 
-/// The bitmap with a margin of one font pixel, at `scale` pixels each: every pixel is worth the
-/// part of it covered by the letter.
-fn enlarge(bitmap: &Bitmap, scale: f32) -> (Vec<f32>, usize, usize) {
-    let (pw, ph) = (bitmap.width + 2, HEIGHT + 2);
-    let (w, h) = ((pw as f32 * scale).round() as usize, (ph as f32 * scale).round() as usize);
-    let shares = |output: usize, pixels: usize| -> Vec<Vec<(usize, f32)>> {
-        let step = pixels as f32 / output as f32;
-        (0..output)
-            .map(|i| {
-                let (a, b) = (i as f32 * step, (i + 1) as f32 * step);
-                (a as usize..(b.ceil() as usize).min(pixels))
-                    .map(|p| (p, ((p + 1) as f32).min(b) - (p as f32).max(a)))
-                    .map(|(p, part)| (p, part / step))
-                    .collect()
-            })
-            .collect()
-    };
-    let (columns, rows) = (shares(w, pw), shares(h, ph));
-    let point = |x: usize, y: usize| {
-        let inside = (1..=bitmap.width).contains(&x) && (1..=HEIGHT).contains(&y);
-        (inside && bitmap.pixels[(y - 1) * bitmap.width + x - 1]) as u8 as f32
-    };
-    let mut data = Vec::with_capacity(w * h);
-    for row in &rows {
-        for column in &columns {
-            let v = row.iter().flat_map(|(y, b)| column.iter().map(move |(x, a)| (x, y, a * b)));
-            data.push(v.map(|(x, y, part)| point(*x, *y) * part).sum());
-        }
-    }
-    (data, w, h)
-}
-
 /// How similar the picture is to that text drawn at that place, from 0 to 1.
 pub(crate) fn similarity_at(brightness: &Plane, bitmap: &Bitmap, h: &Hit) -> f32 {
-    let (pw, ph) = (bitmap.width as isize + 2, HEIGHT as isize + 2);
+    let (pw, ph) = (bitmap.width + 2, HEIGHT + 2);
     let (x0, y0) = (h.x - h.scale, h.y - h.scale);
     let (left, top) = (x0.round().max(0.0) as usize, y0.round().max(0.0) as usize);
     let right = ((x0 + pw as f32 * h.scale).round() as usize).min(brightness.width);
     let bottom = ((y0 + ph as f32 * h.scale).round() as usize).min(brightness.height);
-    let point = |x: isize, y: isize| {
-        let inside = (1..=bitmap.width as isize).contains(&x) && (1..=HEIGHT as isize).contains(&y);
-        (inside && bitmap.pixels[((y - 1) * bitmap.width as isize + x - 1) as usize]) as u8 as f32
-    };
-    let (mut n, mut st, mut sv, mut stt, mut svv, mut stv) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    if right <= left || bottom <= top {
+        return 0.0;
+    }
+    // The font pixel each pixel falls on. The margin around the text is one font pixel wide.
+    let font_pixel = |at: usize, from: f32| ((at as f32 + 0.5 - from) / h.scale).floor() as isize - 1;
+    let columns: Vec<isize> = (left..right).map(|x| font_pixel(x, x0)).collect();
+    // The letters as they fall on a row of the picture: it only changes every few rows.
+    let mut drawn = vec![0u8; columns.len()];
+    let (mut drawn_row, mut inked) = (isize::MIN, 0);
+    let (mut st, mut sv, mut svv, mut stv) = (0u64, 0u64, 0u64, 0u64);
     for y in top..bottom {
-        let v = (y as f32 + 0.5 - y0) / h.scale;
-        for x in left..right {
-            let u = (x as f32 + 0.5 - x0) / h.scale;
-            let (t, b) = (point(u.floor() as isize, v.floor() as isize), brightness.data[y * brightness.width + x]);
-            n += 1.0;
-            st += t;
-            sv += b;
-            stt += t * t;
-            svv += b * b;
-            stv += t * b;
+        let row = font_pixel(y, y0);
+        if row != drawn_row {
+            let letters = (0..HEIGHT as isize).contains(&row).then(|| &bitmap.pixels[row as usize * bitmap.width..]);
+            for (d, column) in drawn.iter_mut().zip(&columns) {
+                let inside = (0..bitmap.width as isize).contains(column);
+                *d = letters.is_some_and(|l| inside && l[*column as usize]) as u8;
+            }
+            (drawn_row, inked) = (row, drawn.iter().map(|d| *d as u64).sum());
         }
-    }
-    let (dt, dv) = (stt - st * st / n.max(1.0), svv - sv * sv / n.max(1.0));
-    if dt <= 0.0 || dv <= n * MIN_CONTRAST { 0.0 } else { (stv - st * sv / n) / (dt * dv).sqrt() }
-}
-
-/// Keeps the best match of each place.
-fn deduplicate(mut all_hits: Vec<Hit>) -> Vec<Hit> {
-    all_hits.sort_by(|a, b| b.similarity.total_cmp(&a.similarity));
-    let mut kept: Vec<Hit> = Vec::new();
-    for h in all_hits {
-        let is_far = |b: &Hit| {
-            let (width, height) = (b.width * b.scale, HEIGHT as f32 * b.scale);
-            (h.x - b.x).abs() > width * 0.5 || (h.y - b.y).abs() > height
-        };
-        if kept.iter().all(is_far) {
-            kept.push(h);
+        let pixels = &brightness.data[y * brightness.width..][left..right];
+        let (mut sum, mut squares, mut on_letters) = (0u32, 0u32, 0u32);
+        for (p, d) in pixels.iter().zip(&drawn) {
+            let p = *p as u32;
+            sum += p;
+            squares += p * p;
+            on_letters += p * *d as u32;
         }
+        st += inked;
+        sv += sum as u64;
+        svv += squares as u64;
+        stv += on_letters as u64;
     }
-    kept
+    let n = (columns.len() * (bottom - top)) as f64;
+    let (st, sv, svv, stv) = (st as f64, sv as f64, svv as f64, stv as f64);
+    let (dt, dv) = (st - st * st / n, svv - sv * sv / n);
+    if dt <= 0.0 || dv <= n * MIN_CONTRAST as f64 { 0.0 } else { ((stv - st * sv / n) / (dt * dv).sqrt()) as f32 }
 }
 
 #[cfg(test)]
@@ -418,7 +227,7 @@ mod tests {
     /// pixel.
     fn with_lines(lines: usize) -> (Plane, Hit) {
         let (width, height, scale) = (960, 720, 3);
-        let mut plane = Plane { width, height, data: vec![60.0; width * height] };
+        let mut plane = Plane { width, height, data: vec![60; width * height] };
         let (x0, y0) = (300, 300);
         for n in 0..lines {
             for (x, y) in (0..40).flat_map(|x| (0..7).map(move |y| (x, y))) {
@@ -427,7 +236,7 @@ mod tests {
                 }
                 for (i, j) in (0..scale).flat_map(|i| (0..scale).map(move |j| (i, j))) {
                     let (px, py) = (x0 + x * scale + i, y0 + (y + n * LINE_PITCH as usize) * scale + j);
-                    plane.data[py * width + px] = 230.0;
+                    plane.data[py * width + px] = 230;
                 }
             }
         }

@@ -1,5 +1,5 @@
 //! Puts together what was read in all the screenshots: which players there are, in which
-//! screenshots, and what is still worth looking for.
+//! screenshots, and where in each of them.
 //!
 //! A single reading can be wrong or cut by something in front. What makes it trustworthy is the
 //! rest: the names read nearby in time, the game logs and how often each one shows up.
@@ -8,7 +8,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
-use crate::album::{Album, Job, NameTag, ScanRecord};
+use crate::album::{Album, Area, NameTag, ScanRecord};
 use crate::logs::KnownPlayers;
 use crate::reader::Certainty;
 
@@ -19,21 +19,25 @@ const SESSION_GAP: Duration = Duration::from_secs(30 * 60);
 const CLEAR: f32 = 0.80;
 const CLEAR_IN_LOGS: f32 = 0.85;
 const CLEAR_WITHOUT_BOX: f32 = 0.82;
-/// The same for a name that was searched for, with its box.
-const SEARCHED: f32 = 0.70;
 /// Read like this, a name is not mistaken for another one that looks alike.
 const UNMISTAKABLE: f32 = 0.95;
 /// A name read in as many screenshots is not a mistake.
 const ESTABLISHED: usize = 5;
 /// Someone in so many more screenshots than another name may be behind it even on another day.
 const FAR_MORE_FREQUENT: usize = 20;
-/// Players searched for one by one in a screenshot: those who show up the most in that session.
-const SEARCHED_NAMES: usize = 8;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Player {
     pub name: String,
     pub screenshots: BTreeSet<String>,
+}
+
+/// A name that was read in a screenshot and says who is in it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    pub player: String,
+    /// Where the name is, in pixels of the screenshot.
+    pub area: Area,
 }
 
 /// Every player detected, from the one in the most screenshots to the one in the fewest.
@@ -42,6 +46,8 @@ pub struct Registry {
     pub players: Vec<Player>,
     /// Names the user hid.
     pub hidden: Vec<String>,
+    /// By screenshot.
+    marks: HashMap<String, Vec<Mark>>,
 }
 
 /// Who a reading can be, with everything that is known.
@@ -63,66 +69,34 @@ impl Registry {
         let resolver = Resolver::new(album, known, &sessions, scans());
 
         let mut drafts: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        let mut marks: HashMap<String, Vec<Mark>> = HashMap::new();
         for (screenshot, scan) in scans() {
             for tag in &scan.names {
-                if let Some(name) = resolver.resolve(tag, sessions[screenshot.as_str()]) {
-                    drafts.entry(name).or_default().insert(screenshot);
+                let Some(name) = resolver.resolve(tag, sessions[screenshot.as_str()]) else { continue };
+                if album.corrections.get(name).is_some_and(|c| c.not_in.contains(screenshot)) {
+                    continue;
                 }
+                drafts.entry(name).or_default().insert(screenshot);
+                marks.entry(screenshot.clone()).or_default().push(Mark { player: name.into(), area: tag.area });
             }
         }
         let player = |(name, screenshots): (&str, BTreeSet<&str>)| {
-            let wrong = |s: &&str| album.corrections.get(name).is_some_and(|c| c.not_in.contains(*s));
-            let screenshots = screenshots.into_iter().filter(|s| !wrong(s)).map(str::to_string).collect();
-            Player { name: name.into(), screenshots }
+            Player { name: name.into(), screenshots: screenshots.into_iter().map(str::to_string).collect() }
         };
-        let mut players: Vec<Player> = drafts.into_iter().map(player).filter(|p| !p.screenshots.is_empty()).collect();
+        let mut players: Vec<Player> = drafts.into_iter().map(player).collect();
         players.sort_by_cached_key(|p| (Reverse(p.screenshots.len()), p.name.to_lowercase()));
         let hidden = album.corrections.iter().filter(|(_, c)| c.hidden).map(|(n, _)| n.clone()).collect();
-        Registry { players, hidden }
+        Registry { players, hidden, marks }
     }
 
     pub fn player(&self, name: &str) -> Option<&Player> {
         self.players.iter().find(|p| p.name == name)
     }
 
-    /// What is left to look at, in the order of `screenshots`. Names are read in all of them first,
-    /// which says the most; then whoever was around is searched for in the ones left.
-    pub fn jobs(&self, album: &Album, screenshots: &[(&str, SystemTime)]) -> Vec<Job> {
-        let unread = screenshots.iter().filter(|(name, _)| !album.screenshots.contains_key(*name));
-        let jobs: Vec<Job> =
-            unread.map(|(name, _)| Job { screenshot: name.to_string(), read: true, ..Job::default() }).collect();
-        if !jobs.is_empty() {
-            return jobs;
-        }
-        let sessions = sessions(screenshots);
-        let mut around: HashMap<usize, Vec<(usize, &Player)>> = HashMap::new();
-        for p in &self.players {
-            let mut times: HashMap<usize, usize> = HashMap::new();
-            for session in p.screenshots.iter().filter_map(|s| sessions.get(s.as_str())) {
-                *times.entry(*session).or_default() += 1;
-            }
-            for (session, n) in times {
-                around.entry(session).or_default().push((n, p));
-            }
-        }
-        around.values_mut().for_each(|list| list.sort_by_key(|(n, p)| (Reverse(*n), p.name.as_str())));
-        let job = |name: &str| {
-            let scan = &album.screenshots[name];
-            let present = around.get(&sessions[name]).map(Vec::as_slice).unwrap_or_default();
-            let present: Vec<&Player> = present.iter().map(|(_, p)| *p).collect();
-            let job = search_job(name, scan, &present);
-            (!job.names.is_empty()).then_some(job)
-        };
-        screenshots.iter().filter_map(|(name, _)| job(name)).collect()
+    /// The names read in that screenshot that say who is in it, each with its place.
+    pub fn marks(&self, screenshot: &str) -> &[Mark] {
+        self.marks.get(screenshot).map(Vec::as_slice).unwrap_or_default()
     }
-
-}
-
-/// Whoever was around when a screenshot was taken and was not read in it is searched for by name.
-fn search_job(screenshot: &str, scan: &ScanRecord, around: &[&Player]) -> Job {
-    let missing = around.iter().filter(|p| !p.screenshots.contains(screenshot));
-    let names = missing.take(SEARCHED_NAMES).map(|p| &p.name).filter(|n| !scan.searched.contains(*n));
-    Job { screenshot: screenshot.into(), read: false, names: names.cloned().collect() }
 }
 
 impl<'a> Resolver<'a> {
@@ -146,7 +120,7 @@ impl<'a> Resolver<'a> {
         r.pieces = r.traces.keys().copied().filter(is_piece).collect();
         // Once a name is known, a worse reading is enough to tell who was around.
         for (screenshot, scan) in &scans {
-            for tag in scan.names.iter().filter(|t| t.place.similarity >= CLEAR) {
+            for tag in scan.names.iter().filter(|t| t.similarity >= CLEAR) {
                 if let Some((name, _)) = r.traces.get_key_value(tag.text.as_str()) {
                     r.by_session.entry(sessions[screenshot.as_str()]).or_default().insert(name);
                 }
@@ -161,15 +135,12 @@ impl<'a> Resolver<'a> {
 
     /// The player whose name is that one, or `None` if it cannot be told.
     fn resolve(&self, tag: &'a NameTag, session: usize) -> Option<&'a str> {
-        let (text, similarity) = (tag.text.as_str(), tag.place.similarity);
+        let (text, similarity) = (tag.text.as_str(), tag.similarity);
         let own = self.times(text);
         let itself = (own > 0).then_some(text);
-        // Neither of these proves that the name exists: it has to have been read somewhere else.
-        let enough = match tag.certainty {
-            Certainty::Unframed => Some(CLEAR_WITHOUT_BOX),
-            _ => tag.searched.then_some(SEARCHED),
-        };
-        if enough.is_some_and(|enough| own == 0 || similarity < enough) {
+        // Without its box nothing proves that it is a name: it has to have been read somewhere
+        // else.
+        if tag.certainty == Certainty::Unframed && (own == 0 || similarity < CLEAR_WITHOUT_BOX) {
             return None;
         }
         if own >= ESTABLISHED || own > 0 && self.known.players.contains(text) {
@@ -215,7 +186,7 @@ impl<'a> Resolver<'a> {
         let likelier = match wrong {
             0 if own <= 2 => times >= own,
             0 => times >= own * 3,
-            _ => own == 0 || times > own && (is_piece || tag.place.similarity < UNMISTAKABLE),
+            _ => own == 0 || times > own && (is_piece || tag.similarity < UNMISTAKABLE),
         };
         (wrong <= allowed && likelier).then_some(wrong)
     }
@@ -223,14 +194,14 @@ impl<'a> Resolver<'a> {
 
 /// Whether that reading is enough to know that someone has that name.
 fn speaks_for_itself(tag: &NameTag, known: &KnownPlayers) -> bool {
-    let (text, similarity) = (tag.text.as_str(), tag.place.similarity);
+    let (text, similarity) = (tag.text.as_str(), tag.similarity);
     let has_letters = text.bytes().any(|b| b.is_ascii_alphabetic());
     let alone = match tag.certainty {
         Certainty::Alone => similarity >= CLEAR,
         // Next to other words it may as well be a sign.
         Certainty::InLine | Certainty::Cut | Certainty::Unframed => false,
     };
-    !tag.searched && (alone && has_letters || similarity >= CLEAR_IN_LOGS && known.players.contains(text))
+    alone && has_letters || similarity >= CLEAR_IN_LOGS && known.players.contains(text)
 }
 
 fn is_hidden(album: &Album, name: &str) -> bool {
@@ -270,9 +241,8 @@ fn sessions<'a>(screenshots: &[(&'a str, SystemTime)]) -> HashMap<&'a str, usize
 
 #[cfg(test)]
 mod tests {
-    use crate::album::tests::{read, tag};
-    use crate::album::Outcome;
     use super::*;
+    use crate::album::tests::tag;
 
     const HOUR: u64 = 3600;
 
@@ -291,48 +261,55 @@ mod tests {
     #[test]
     fn everyone_is_registered_and_sorted_by_screenshots() {
         let mut album = Album::default();
-        album.record(read("1", vec![tag("Anna", 0.0, 0.97), tag("Bruno", 300.0, 0.9)]));
-        album.record(read("2", vec![tag("Anna", 0.0, 0.97), tag("1234", 300.0, 0.99), tag("Faint", 600.0, 0.75)]));
-        album.record(read("gone", vec![tag("Carla", 0.0, 0.97)]));
+        album.record("1", vec![tag("Anna", 0.0, 0.97), tag("Bruno", 300.0, 0.9)]);
+        album.record("2", vec![tag("Anna", 0.0, 0.97), tag("1234", 300.0, 0.99), tag("Faint", 600.0, 0.75)]);
+        album.record("gone", vec![tag("Carla", 0.0, 0.97)]);
         let shots = [("2", at(10)), ("1", at(0))];
         let r = build(&album, &shots);
         assert_eq!(names(&r), [("Anna", 2), ("Bruno", 1)], "one screenshot is enough; a number is not a player");
+        // Where each name was read is what tells why someone is in a screenshot.
+        let marks = |r: &Registry, shot| r.marks(shot).iter().map(|m| (m.player.clone(), m.area.x)).collect::<Vec<_>>();
+        assert_eq!(marks(&r, "1"), [("Anna".to_string(), 0.0), ("Bruno".to_string(), 300.0)]);
+        assert_eq!(marks(&r, "2"), [("Anna".to_string(), 0.0)], "what is nobody's name is not marked");
+        assert!(r.marks("gone").is_empty());
 
         album.set_hidden("Anna", true);
         let r = build(&album, &shots);
         assert_eq!((names(&r), r.hidden.len()), (vec![("Bruno", 1)], 1));
         album.set_hidden("Anna", false);
         album.remove_screenshot("Anna", "2");
-        assert_eq!(names(&build(&album, &shots)), [("Anna", 1), ("Bruno", 1)]);
+        let r = build(&album, &shots);
+        assert_eq!(names(&r), [("Anna", 1), ("Bruno", 1)]);
+        assert!(r.marks("2").is_empty() && r.marks("1").len() == 2);
     }
 
     #[test]
     fn a_cut_name_belongs_to_whoever_was_around() {
         let cut = |text| NameTag { certainty: Certainty::Cut, ..tag(text, 0.0, 0.9) };
         let mut album = Album::default();
-        album.record(read("1", vec![tag("Anna_77", 0.0, 0.97)]));
-        album.record(read("2", vec![cut("na_7")]));
-        album.record(read("3", vec![cut("na_7")]));
-        album.record(read("4", vec![cut("Stranger")]));
-        album.record(read("5", vec![tag("Anma_77", 0.0, 0.85)]));
+        album.record("1", vec![tag("Anna_77", 0.0, 0.97)]);
+        album.record("2", vec![cut("na_7")]);
+        album.record("3", vec![cut("na_7")]);
+        album.record("4", vec![cut("Stranger")]);
+        album.record("5", vec![tag("Anma_77", 0.0, 0.85)]);
         let shots = [("1", at(0)), ("2", at(60)), ("3", at(5 * HOUR)), ("4", at(90)), ("5", at(100))];
         // The one from another day could be anybody; the one nobody saw in full is not known. In
         // the last one both have been seen once: there is no telling which one is wrong.
         assert_eq!(names(&build(&album, &shots)), [("Anna_77", 2), ("Anma_77", 1)]);
-        album.record(read("6", vec![tag("Anna_77", 0.0, 0.97)]));
+        album.record("6", vec![tag("Anna_77", 0.0, 0.97)]);
         let shots = [&shots[..], &[("6", at(120))]].concat();
         assert_eq!(names(&build(&album, &shots)), [("Anna_77", 4)], "now it is clear which one was misread");
     }
 
     #[test]
-    fn searching_for_a_piece_does_not_turn_it_into_someone() {
+    fn a_piece_read_twice_does_not_turn_into_someone() {
         let mut album = Album::default();
         for shot in ["1", "2", "3"] {
-            album.record(read(shot, vec![tag("Christopher", 0.0, 0.97)]));
+            album.record(shot, vec![tag("Christopher", 0.0, 0.97)]);
         }
-        album.record(read("4", vec![tag("stoph", 0.0, 0.97)]));
-        let found = NameTag { searched: true, certainty: Certainty::Cut, ..tag("stoph", 0.0, 0.9) };
-        album.record(read("5", vec![found]));
+        album.record("4", vec![tag("stoph", 0.0, 0.97)]);
+        let found = NameTag { certainty: Certainty::Cut, ..tag("stoph", 0.0, 0.9) };
+        album.record("5", vec![found]);
         let shots = ["1", "2", "3", "4", "5"].map(|n| (n, at(0)));
         assert_eq!(names(&build(&album, &shots)), [("Christopher", 5)]);
     }
@@ -340,20 +317,20 @@ mod tests {
     #[test]
     fn a_long_piece_of_a_name_is_recognized_on_another_day() {
         let mut album = Album::default();
-        album.record(read("1", vec![tag("Christopher", 0.0, 0.97)]));
-        album.record(read("2", vec![tag("stopher", 0.0, 0.97)]));
+        album.record("1", vec![tag("Christopher", 0.0, 0.97)]);
+        album.record("2", vec![tag("stopher", 0.0, 0.97)]);
         let shots = [("1", at(0)), ("2", at(5 * HOUR)), ("3", at(10 * HOUR))];
         assert_eq!(names(&build(&album, &shots[..2])), [("Christopher", 2)]);
         // Until it could be a piece of two different names.
-        album.record(read("3", vec![tag("Stopherson", 0.0, 0.97), tag("MrStopher_stopher", 0.0, 0.97)]));
+        album.record("3", vec![tag("Stopherson", 0.0, 0.97), tag("MrStopher_stopher", 0.0, 0.97)]);
         assert!(names(&build(&album, &shots)).contains(&("stopher", 1)));
     }
 
     #[test]
     fn similar_names_read_clearly_are_different_players() {
         let mut album = Album::default();
-        album.record(read("1", vec![tag("Player1", 0.0, 0.98), tag("Player2", 300.0, 0.98)]));
-        album.record(read("2", vec![tag("Player2", 300.0, 0.98)]));
+        album.record("1", vec![tag("Player1", 0.0, 0.98), tag("Player2", 300.0, 0.98)]);
+        album.record("2", vec![tag("Player2", 300.0, 0.98)]);
         assert_eq!(names(&build(&album, &[("1", at(0)), ("2", at(9))])), [("Player2", 2), ("Player1", 1)]);
     }
 
@@ -361,37 +338,15 @@ mod tests {
     fn words_in_a_row_and_without_box_need_more() {
         let odd = |certainty| NameTag { certainty, ..tag("Anna", 0.0, 0.9) };
         let mut album = Album::default();
-        album.record(read("1", vec![odd(Certainty::InLine)]));
-        album.record(read("2", vec![odd(Certainty::Unframed)]));
+        album.record("1", vec![odd(Certainty::InLine)]);
+        album.record("2", vec![odd(Certainty::Unframed)]);
         let shots = [("1", at(0)), ("2", at(9))];
         assert!(build(&album, &shots).players.is_empty());
         let known = KnownPlayers { players: HashSet::from(["Anna".to_string()]), ..KnownPlayers::default() };
         assert_eq!(names(&Registry::build(&album, &known, &shots)), [("Anna", 2)], "she is in the logs");
-        album.record(read("3", vec![tag("Anna", 0.0, 0.9)]));
+        album.record("3", vec![tag("Anna", 0.0, 0.9)]);
         let shots = [("1", at(0)), ("2", at(9)), ("3", at(20))];
         assert_eq!(names(&build(&album, &shots)), [("Anna", 3)], "she was read in full somewhere else");
-    }
-
-    #[test]
-    fn after_reading_everything_those_around_are_searched_for() {
-        let mut album = Album::default();
-        let shots = [("3", at(5 * HOUR)), ("2", at(60)), ("1", at(0))];
-        let jobs = |album: &Album| build(album, &shots).jobs(album, &shots);
-        let order: Vec<String> = jobs(&album).into_iter().map(|j| j.screenshot).collect();
-        assert_eq!(order, ["3", "2", "1"]);
-        album.record(read("1", vec![tag("Anna", 0.0, 0.97)]));
-        assert!(jobs(&album).iter().all(|j| j.read), "nothing else until all of them are read");
-        album.record(read("2", vec![]));
-        album.record(read("3", vec![]));
-
-        // Only in the same session, and only once.
-        let todo = jobs(&album);
-        assert_eq!(todo.len(), 1);
-        assert_eq!((todo[0].screenshot.as_str(), &todo[0].names[..]), ("2", &["Anna".to_string()][..]));
-        let found = NameTag { searched: true, ..tag("Anna", 0.0, 0.8) };
-        album.record(Outcome { job: todo[0].clone(), names: vec![found] });
-        assert!(jobs(&album).is_empty());
-        assert_eq!(names(&build(&album, &shots)), [("Anna", 2)]);
     }
 
     #[test]

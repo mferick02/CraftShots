@@ -32,6 +32,8 @@ pub mod icon {
     pub const EXIT_FULLSCREEN: &str = "\u{E73F}";
     pub const ZOOM_IN: &str = "\u{E8A3}";
     pub const ZOOM_OUT: &str = "\u{E71F}";
+    pub const MARKS: &str = "\u{E890}";
+    pub const NO_MARKS: &str = "\u{ED1A}";
     pub const PHOTO: &str = "\u{E91B}";
     pub const WARNING: &str = "\u{E783}";
 }

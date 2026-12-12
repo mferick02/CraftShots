@@ -1,13 +1,13 @@
 //! Recognizes the players in the screenshots by the name floating above their head.
 //!
 //! The game always draws those names with the same font, so they can be read without knowing them
-//! ([`reader`]) and searched for where they are hard to make out ([`nametag`]). Putting together
-//! what is seen in all the screenshots tells who is who ([`registry`]). Everything is done right
-//! here: no screenshot leaves the computer.
+//! ([`reader`]) and told from the other texts on screen ([`nametag`]). Putting together what is
+//! seen in all the screenshots tells who is who ([`registry`]). Everything is done right here: no
+//! screenshot leaves the computer.
 
 pub mod album;
 pub mod analysis;
-pub mod fft;
+mod extremes;
 pub mod font;
 pub mod game_files;
 pub mod logs;
