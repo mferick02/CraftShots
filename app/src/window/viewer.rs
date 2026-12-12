@@ -9,7 +9,7 @@ use craftshots_players::album::Area;
 use craftshots_players::registry::Mark;
 use eframe::egui;
 use egui::{
-    Align, Align2, Color32, CornerRadius, CursorIcon, Event, FontId, Key, Layout, Mesh, Modifiers, Painter, Rect,
+    Align, Align2, Color32, CornerRadius, CursorIcon, Event, FontId, Key, Layout, Mesh, Modifiers, Pos2, Rect,
     RichText, Role, Sense, Shape, Stroke, TextWrapMode, Theme, Ui, UiBuilder, Vec2, ViewportCommand, WidgetInfo,
     pos2, vec2,
 };
@@ -246,12 +246,12 @@ impl Viewer {
             let stands_out = response.hovered() || self.pointed.as_deref() == Some(mark.player.as_str());
             // No line around it: only a veil of white, thicker for the one that stands out.
             let veil = Color32::from_white_alpha(if stands_out { 96 } else { 44 });
-            painter.rect_filled(rect, MARK_RADIUS, veil);
+            painter.rect_filled(rect, CornerRadius::same(MARK_RADIUS), veil);
             if in_use {
                 let along = (mark.area.x / image.original[0].max(1) as f32).clamp(0.0, 1.0);
                 match glint_at(time, along) {
                     Ok(across) => {
-                        glint(&painter, rect, across);
+                        painter.add(Shape::mesh(glint(rect, across)));
                         next_glint = 0.0;
                     }
                     Err(wait) => next_glint = next_glint.min(wait),
@@ -394,7 +394,8 @@ fn fitted(area: Rect, image: &FullImage) -> Vec2 {
     size * (area.width() / size.x).min(area.height() / size.y)
 }
 
-const MARK_RADIUS: CornerRadius = CornerRadius::same(4);
+/// How round the corners of the box over a name are.
+const MARK_RADIUS: u8 = 4;
 
 /// How far across the box of a name its glint is, from 0 to 1, or the seconds left until the next
 /// one starts. `along` is how far right the name is in the screenshot, from 0 to 1.
@@ -403,28 +404,85 @@ fn glint_at(time: f64, along: f32) -> Result<f32, f64> {
     if since < GLINT_CROSSING { Ok((since / GLINT_CROSSING) as f32) } else { Err(GLINT_EVERY - since) }
 }
 
-/// A band of light leaning to the right, `across` of its way over the box: it comes in from the
-/// left and leaves on the right, fading towards both of its sides.
-fn glint(painter: &Painter, rect: Rect, across: f32) {
+/// A band of light leaning to the right, `across` of its way over the box of a name: it comes in
+/// from the left and leaves on the right, fading towards both of its sides. It is cut to the box,
+/// round corners included.
+fn glint(rect: Rect, across: f32) -> Mesh {
     /// How white its middle is, out of 255.
-    const BRIGHTEST: u8 = 96;
+    const BRIGHTEST: f32 = 96.0;
     // It gathers speed and slows down again, so that it neither bursts in nor stops dead.
     let eased = across * across * (3.0 - 2.0 * across);
     let (half, lean) = ((rect.height() * 0.8).max(10.0), rect.height() * 0.45);
     let x = egui::lerp((rect.left() - half - lean)..=(rect.right() + half), eased);
+    // Where the middle of the band is at each height: further right the higher up.
+    let middle = |y: f32| x + lean * (rect.bottom() - y) / rect.height().max(1.0);
+    // Half a pixel in, where the soft edge of the box is already solid.
+    let outline = rounded(rect.shrink(0.5), MARK_RADIUS as f32 - 0.5);
     let mut mesh = Mesh::default();
-    for (side, alpha) in [(-half, 0), (0.0, BRIGHTEST), (half, 0)] {
-        let color = Color32::from_white_alpha(alpha);
-        mesh.colored_vertex(pos2(x + side + lean, rect.top()), color);
-        mesh.colored_vertex(pos2(x + side, rect.bottom()), color);
+    // Each half of the band on its own: within one, the light changes evenly from side to side.
+    for (from, to) in [(-half, 0.0), (0.0, half)] {
+        let (top, bottom) = (middle(rect.top()), middle(rect.bottom()));
+        let side = vec![
+            pos2(top + from, rect.top()),
+            pos2(top + to, rect.top()),
+            pos2(bottom + to, rect.bottom()),
+            pos2(bottom + from, rect.bottom()),
+        ];
+        let inside = clipped(side, &outline);
+        let first = mesh.vertices.len() as u32;
+        for point in &inside {
+            let light = BRIGHTEST * (1.0 - (point.x - middle(point.y)).abs() / half).clamp(0.0, 1.0);
+            mesh.colored_vertex(*point, Color32::from_white_alpha(light as u8));
+        }
+        for k in 2..inside.len() as u32 {
+            mesh.add_triangle(first, first + k - 1, first + k);
+        }
     }
-    for first in [0, 2] {
-        mesh.add_triangle(first, first + 1, first + 2);
-        mesh.add_triangle(first + 1, first + 2, first + 3);
+    mesh
+}
+
+/// The outline of a box with round corners, clockwise from its left side.
+fn rounded(rect: Rect, radius: f32) -> Vec<Pos2> {
+    /// Straight stretches each corner is made of: at this size no more are told apart.
+    const STRETCHES: usize = 6;
+    let r = radius.min(rect.width() / 2.0).min(rect.height() / 2.0).max(0.0);
+    // The centre of each corner and the quarter turn it starts at: left, top, right and bottom.
+    let corners = [
+        (pos2(rect.left() + r, rect.top() + r), 2.0),
+        (pos2(rect.right() - r, rect.top() + r), 3.0),
+        (pos2(rect.right() - r, rect.bottom() - r), 0.0),
+        (pos2(rect.left() + r, rect.bottom() - r), 1.0),
+    ];
+    let mut outline = Vec::with_capacity(4 * (STRETCHES + 1));
+    for (centre, quarter) in corners {
+        for k in 0..=STRETCHES {
+            let angle = (quarter + k as f32 / STRETCHES as f32) * std::f32::consts::FRAC_PI_2;
+            outline.push(centre + r * vec2(angle.cos(), angle.sin()));
+        }
     }
-    // The corners of the box are round and the band is not cut to them: it is too faint there,
-    // and they are too small, for it to show.
-    painter.with_clip_rect(rect).add(Shape::mesh(mesh));
+    outline
+}
+
+/// What is left of a shape inside another one that has no dents and whose corners go clockwise.
+fn clipped(mut shape: Vec<Pos2>, inside: &[Pos2]) -> Vec<Pos2> {
+    for (i, &from) in inside.iter().enumerate() {
+        let to = inside[(i + 1) % inside.len()];
+        // Positive on the inner side of that stretch of the outline.
+        let depth = |p: Pos2| (to.x - from.x) * (p.y - from.y) - (to.y - from.y) * (p.x - from.x);
+        let mut kept = Vec::with_capacity(shape.len() + 1);
+        for (j, &point) in shape.iter().enumerate() {
+            let next = shape[(j + 1) % shape.len()];
+            let (here, there) = (depth(point), depth(next));
+            if here >= 0.0 {
+                kept.push(point);
+            }
+            if (here >= 0.0) != (there >= 0.0) {
+                kept.push(point + (next - point) * (here / (here - there)));
+            }
+        }
+        shape = kept;
+    }
+    shape
 }
 
 /// Where on the screen the frame around a text of the image goes: a little apart from the letters,
@@ -536,5 +594,43 @@ mod tests {
         // Further right it comes later.
         assert!(matches!(across(0.25, 1.0), Err(wait) if close(wait, 0.25)));
         assert!(matches!(across(0.95, 1.0), Ok(a) if close(a, 0.5)));
+    }
+
+    #[test]
+    fn the_glint_keeps_to_the_round_corners_of_the_box() {
+        let rect = Rect::from_min_size(pos2(100.0, 50.0), vec2(120.0, 30.0));
+        let radius = MARK_RADIUS as f32;
+        // How far a point is outside the box, round corners and all.
+        let outside = |p: Pos2| {
+            let centre = rect.shrink(radius);
+            let beyond = (p - centre.clamp(p)).length() - radius;
+            beyond.max(rect.left() - p.x).max(p.x - rect.right()).max(rect.top() - p.y).max(p.y - rect.bottom())
+        };
+        let mut lit = 0;
+        for step in 0..=40 {
+            let mesh = glint(rect, step as f32 / 40.0);
+            assert!(mesh.vertices.iter().all(|v| outside(v.pos) < 0.01), "at {step} of 40");
+            assert!(mesh.indices.iter().all(|i| (*i as usize) < mesh.vertices.len()));
+            lit += mesh.vertices.iter().filter(|v| v.color.a() > 60).count();
+        }
+        assert!(lit > 40, "and it is there: {lit}");
+        // A corner of the box itself is outside: the band cannot be seen there.
+        assert!(outside(rect.left_top() + vec2(0.5, 0.5)) > 0.0);
+        let at_the_corner = glint(rect, 0.2);
+        let near = |p: Pos2| (p - rect.left_top()).length() < 1.2;
+        assert!(!at_the_corner.vertices.is_empty() && !at_the_corner.vertices.iter().any(|v| near(v.pos)));
+    }
+
+    #[test]
+    fn a_shape_is_cut_to_the_inside_of_another() {
+        let square = rounded(Rect::from_min_size(pos2(0.0, 0.0), vec2(10.0, 10.0)), 0.0);
+        let band = vec![pos2(-5.0, 2.0), pos2(4.0, 2.0), pos2(4.0, 20.0), pos2(-5.0, 20.0)];
+        let cut = clipped(band, &square);
+        let (mut xs, mut ys): (Vec<f32>, Vec<f32>) = cut.iter().map(|p| (p.x, p.y)).unzip();
+        xs.sort_by(f32::total_cmp);
+        ys.sort_by(f32::total_cmp);
+        assert_eq!((xs[0], xs[xs.len() - 1], ys[0], ys[ys.len() - 1]), (0.0, 4.0, 2.0, 10.0));
+        let away = vec![pos2(20.0, 0.0), pos2(30.0, 0.0), pos2(30.0, 5.0)];
+        assert!(clipped(away, &square).is_empty());
     }
 }
