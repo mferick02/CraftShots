@@ -36,6 +36,7 @@ In the viewer:
 | Delete | Del or the **Delete** button |
 | Undo a deletion | Ctrl+Z or **Undo** in the note |
 | Copy the image | Ctrl+C |
+| Copy the path of the file | the link button |
 | Show or hide the boxes over the names | the eye button |
 | Fullscreen | F11 |
 | Back to the gallery | Esc |

@@ -602,6 +602,10 @@ impl App {
                     self.announce(ui.ctx(), "Image copied".into(), false, false);
                 }
             }
+            Some(Order::CopyPath) => {
+                ui.ctx().copy_text(screenshot.path.display().to_string());
+                self.announce(ui.ctx(), "Path copied".into(), false, false);
+            }
             Some(Order::ShowInFolder) => {
                 self.actions.push(Action::ShowInFolder(screenshot.path));
             }

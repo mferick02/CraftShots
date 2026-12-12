@@ -20,6 +20,8 @@ struct Bench {
     time: f64,
     /// What the last frame asked the system for (copy, open links…).
     requests: Vec<egui::OutputCommand>,
+    /// Every text sent to the clipboard so far.
+    copied: Vec<String>,
     /// Name and place of every control in the last frame, if they were requested.
     nodes: Vec<(String, Rect)>,
     tmp: tempfile::TempDir,
@@ -43,7 +45,8 @@ impl Bench {
             in_destination: names.len(),
             ..UiState::default()
         });
-        let mut bench = Bench { ctx, app, requested, count, time: 0.0, requests: vec![], nodes: vec![], tmp };
+        let (requests, copied, nodes) = (vec![], vec![], vec![]);
+        let mut bench = Bench { ctx, app, requested, count, time: 0.0, requests, copied, nodes, tmp };
         bench.frame(vec![]);
         bench.serve_listing();
         bench
@@ -65,6 +68,10 @@ impl Bench {
         let mut output = self.ctx.run_ui(input, |ui| app.draw(ui));
         output.textures_delta.clear();
         self.requests = output.platform_output.commands;
+        self.copied.extend(self.requests.iter().filter_map(|o| match o {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        }));
         let tree = output.platform_output.accesskit_update.map(|a| a.nodes).unwrap_or_default();
         let ppp = self.ctx.pixels_per_point();
         self.nodes = tree
@@ -260,6 +267,18 @@ fn copy_delivers_the_full_image() {
     let copied = copied.expect("no image was copied");
     assert_eq!(copied.resolution(), [64, 36]);
     assert_eq!(copied.pixels()[0], Color32::from_rgb(60, 120, 60));
+}
+
+#[test]
+fn the_viewer_copies_where_the_file_is() {
+    let mut b = Bench::new(&[A, B]);
+    b.app.open_viewer(0);
+    b.press("Copy the path of this file");
+    assert_eq!(b.copied, [b.path(B).display().to_string()], "the one in view, which is the newest");
+    assert!(b.app.note.as_ref().is_some_and(|n| n.text == "Path copied" && !n.error));
+    b.pressed_key(Key::ArrowRight);
+    b.press("Copy the path of this file");
+    assert_eq!(b.copied[1..], [b.path(A).display().to_string()]);
 }
 
 #[test]

@@ -27,6 +27,7 @@ pub mod icon {
     pub const CLOSE: &str = "\u{E711}";
     pub const DELETE: &str = "\u{E74D}";
     pub const COPY: &str = "\u{E8C8}";
+    pub const LINK: &str = "\u{E71B}";
     pub const FOLDER: &str = "\u{E838}";
     pub const FULLSCREEN: &str = "\u{E740}";
     pub const EXIT_FULLSCREEN: &str = "\u{E73F}";

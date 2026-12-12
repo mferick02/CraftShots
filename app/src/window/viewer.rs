@@ -52,6 +52,8 @@ pub enum Order {
     Close,
     Delete,
     Copy,
+    /// Copy where the file is, as text.
+    CopyPath,
     ShowInFolder,
     /// The player whose screenshots are being viewed is not in this one.
     NotPresent,
@@ -340,6 +342,9 @@ impl Viewer {
                 if style::icon_button(ui, bitmap, hint).clicked() {
                     MARKS_SHOWN.store(!shown, Ordering::Relaxed);
                 }
+            }
+            if style::icon_button(ui, icon::LINK, "Copy the path of this file").clicked() {
+                order = Some(Order::CopyPath);
             }
             if let Some(image) = image {
                 if style::icon_button(ui, icon::COPY, "Copy image (Ctrl+C)").clicked() {
