@@ -227,7 +227,6 @@ struct App {
     tab: Tab,
     actions: Vec<Action>,
     note: Option<Note>,
-    logo: egui::TextureHandle,
 
     /// What is in the library folder, newest first.
     screenshots: Vec<Screenshot>,
@@ -280,8 +279,6 @@ impl App {
         players: Players,
     ) -> App {
         style::prepare(ctx);
-        let logo = egui::ColorImage::from_rgba_unmultiplied([128, 128], include_bytes!("../../icons/icon_128.rgba"));
-        let soft = egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
         App {
             shared,
             state: UiState::default(),
@@ -290,7 +287,6 @@ impl App {
             tab: Tab::Gallery,
             actions: Vec::new(),
             note: None,
-            logo: ctx.load_texture("logo", logo, soft),
             screenshots: Vec::new(),
             has_listing: false,
             list_all: false,
@@ -675,19 +671,16 @@ impl App {
         }
     }
 
-    /// Top bar: name, tabs and, on the right, how everything is going.
+    /// Top bar: tabs and, on the right, how everything is going.
     fn bar(&mut self, ui: &mut Ui) {
+        // With the space each tab has at its sides, the first name lines up with the content below.
         let panel_frame = egui::Frame::new()
             .fill(ui.visuals().faint_bg_color)
-            .inner_margin(egui::Margin { left: 20, right: 14, top: 0, bottom: 0 });
+            .inner_margin(egui::Margin { left: 10, right: 14, top: 0, bottom: 0 });
         let panel = egui::Panel::top("bar").exact_size(BAR_HEIGHT).resizable(false).frame(panel_frame);
         panel.show(ui, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                ui.add(egui::Image::new(&self.logo).fit_to_exact_size(vec2(24.0, 24.0)));
-                ui.add_space(10.0);
-                ui.label(bold("CraftShots", 16.0));
-                ui.add_space(22.0);
                 // Lets the other tabs know that there is something to answer.
                 let is_waiting = |t: &UiImport| matches!(t.phase, ImportPhase::Ready | ImportPhase::Finished);
                 for (tab, name) in Tab::ALL {
