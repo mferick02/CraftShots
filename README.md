@@ -60,7 +60,8 @@ Each name is kept with the place where it was read and how large it is. In the
 viewer, a faint white box over every one of them shows what made the screenshot
 count as someone's; every few seconds a glint crosses them from left to right,
 and the eye button in the bar hides them. Pointing at a box says whose name it
-is, and pointing at a name over the bottom edge lights up its box. When only
+is and clicking it opens the page of that player, like the names over the bottom
+edge do; pointing at one of those names lights up its box. When only
 part of a name could be read, the box still covers the whole of it, going by how
 wide the letters of the game's font are.
 

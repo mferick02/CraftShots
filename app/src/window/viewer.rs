@@ -120,7 +120,7 @@ impl Viewer {
             State::Ready(image) => {
                 let rect = self.canvas(ui, area, &image);
                 if !hidden && MARKS_SHOWN.load(Ordering::Relaxed) {
-                    self.marks(ui, area, rect, &image, marks);
+                    order = self.marks(ui, area, rect, &image, marks).map(Order::OpenPlayer).or(order);
                 }
                 list = Some(image);
             }
@@ -231,8 +231,16 @@ impl Viewer {
 
     /// A faint white box over every name that was read, to show why the screenshot counts as
     /// someone's. Now and then a glint crosses them from left to right; the one under the pointer,
-    /// or whose player is pointed at below, stands out.
-    fn marks(&self, ui: &mut Ui, area: Rect, image_at: Rect, image: &FullImage, marks: &[Mark]) {
+    /// or whose player is pointed at below, stands out. Returns the player whose box was clicked.
+    fn marks(
+        &self,
+        ui: &mut Ui,
+        area: Rect,
+        image_at: Rect,
+        image: &FullImage,
+        marks: &[Mark],
+    ) -> Option<String> {
+        let mut clicked = None;
         // Nothing moves while the window is not the one in use: it costs nothing in the background.
         let (time, in_use) = ui.input(|i| (i.time, i.focused));
         let painter = ui.painter_at(area);
@@ -242,9 +250,9 @@ impl Viewer {
             if !rect.is_positive() || !rect.intersects(area) {
                 continue;
             }
-            // Only pointing at it counts: clicks and drags are still for the image.
-            let response = ui.interact(rect, ui.scope_id().with(("mark", i)), Sense::hover());
-            response.widget_info(|| WidgetInfo::labeled(Role::Image, true, format!("{} was read here", mark.player)));
+            // A click opens the page of the player; dragging from it still moves the image.
+            let response = ui.interact(rect, ui.scope_id().with(("mark", i)), Sense::click());
+            response.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{} was read here", mark.player)));
             let stands_out = response.hovered() || self.pointed.as_deref() == Some(mark.player.as_str());
             // No line around it: only a veil of white, thicker for the one that stands out.
             let veil = Color32::from_white_alpha(if stands_out { 96 } else { 44 });
@@ -259,12 +267,16 @@ impl Viewer {
                     Err(wait) => next_glint = next_glint.min(wait),
                 }
             }
-            response.on_hover_text(format!("{}: their name was read here", mark.player));
+            let hint = format!("The name of {} was read here. Click for all the screenshots with them.", mark.player);
+            if response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(hint).clicked() {
+                clicked = Some(mark.player.clone());
+            }
         }
         // It is only drawn again while a glint is crossing, and then when the next one is due.
         if next_glint.is_finite() {
             ui.ctx().request_repaint_after_secs(next_glint.max(1.0 / 60.0) as f32);
         }
+        clicked
     }
 
     /// Multiplies the zoom keeping still the point of the image under `anchor` (measured from the

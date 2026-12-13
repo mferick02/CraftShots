@@ -409,6 +409,11 @@ fn the_viewer_frames_the_names_that_were_read() {
     assert_eq!(b.visible(&frames), frames, "and they are back");
     b.pressed_key(Key::ArrowRight);
     assert!(b.visible(&frames).is_empty(), "nobody was read in the other screenshot");
+    // A click on one of them is like a click on the name below: it opens the page of the player.
+    b.pressed_key(Key::ArrowLeft);
+    b.press("Bruno was read here");
+    assert!(b.app.viewer.is_none() && b.app.tab == Tab::Players);
+    assert_eq!(b.app.players.opened.as_deref(), Some("Bruno"));
 }
 
 #[test]
