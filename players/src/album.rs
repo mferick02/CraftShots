@@ -16,7 +16,7 @@ pub const FILE: &str = "names.json";
 /// using it, and what the user corrected there is the starting point here.
 const EARLIER_FILE: &str = "players.json";
 /// Changes when screenshots are read better than before: they are all read again.
-const READER: u32 = 2;
+const READER: u32 = 3;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

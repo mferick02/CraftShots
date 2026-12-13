@@ -12,6 +12,9 @@ const LINE_PITCH: isize = 9;
 /// Below this contrast nothing can be made out.
 const MIN_CONTRAST: f32 = 4.0;
 
+/// How far from a whole number of pixels the letters of the interface are measured.
+const WHOLE: f32 = 0.03;
+
 /// Where a text is in a screenshot and how well what is seen there fits it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {
@@ -25,14 +28,26 @@ pub struct Hit {
     pub width: f32,
 }
 
-/// Whether a text floats in the world instead of being part of the interface.
-pub(crate) fn floats(brightness: &Plane, font: &Font, bitmap: &Bitmap, h: &Hit) -> bool {
-    !is_interface(brightness, font, bitmap, h) && !between_lines(brightness, h)
+impl Hit {
+    /// Whether its letters are as large as those of the interface, a whole number of pixels: no
+    /// text in the world is, but by chance.
+    pub(crate) fn of_the_interface(&self) -> bool {
+        (self.scale - self.scale.round()).abs() < WHOLE
+    }
+}
+
+/// Whether a text floats in the world instead of being part of the interface. `framed` says that
+/// the box the game draws behind a name is seen above and below it: where many players are
+/// together their names are one above another like the lines of a list, each in its box and of
+/// its own size.
+pub(crate) fn floats(brightness: &Plane, font: &Font, bitmap: &Bitmap, h: &Hit, framed: bool) -> bool {
+    let name_in_a_crowd = framed && !h.of_the_interface();
+    !is_interface(brightness, font, bitmap, h, framed) && (name_in_a_crowd || !between_lines(brightness, h))
 }
 
 /// Tells the name floating above a player from the one written in the chat, the minimap or a list:
 /// those have a shadow, or the text goes on at the sides.
-fn is_interface(brightness: &Plane, font: &Font, bitmap: &Bitmap, h: &Hit) -> bool {
+fn is_interface(brightness: &Plane, font: &Font, bitmap: &Bitmap, h: &Hit, framed: bool) -> bool {
     let width = bitmap.width as isize;
     let height = HEIGHT as isize;
     let painted = |x: isize, y: isize| {
@@ -85,7 +100,9 @@ fn is_interface(brightness: &Plane, font: &Font, bitmap: &Bitmap, h: &Hit) -> bo
     };
     opens || small_label
         || far_left && shadow_ratio.abs() > 0.1
-        || in_chat_area && (shadow_ratio.abs() > 0.1 || more_text(width + 1, width + 12) || more_text(-10, -1))
+        // A rank before a name is more text too, but in its box.
+        || in_chat_area
+            && (shadow_ratio.abs() > 0.1 || !framed && (more_text(width + 1, width + 12) || more_text(-10, -1)))
 }
 
 /// Whether there are other lines of text right above or below, as in the player list, the

@@ -322,7 +322,7 @@ impl Bench {
             text: text.to_string(),
             certainty: Certainty::Alone,
             similarity: 0.98,
-            area: Area { x: 10.0, y: 5.0 + 20.0 * i as f32, width: 6.0 * text.len() as f32, height: 8.0 },
+            area: Area { x: 10.0, y: 5.0 + 24.0 * i as f32, width: 12.0 * text.len() as f32, height: 16.0 },
         };
         let names = names.iter().enumerate().map(tag).collect();
         self.players().change(|album| album.record(screenshot, names));

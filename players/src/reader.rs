@@ -30,6 +30,13 @@ const MAX_COST: f32 = 0.12;
 const CLOSE: f32 = 0.06;
 const MIN_LETTERS: usize = 3;
 const MAX_LETTERS: usize = 16;
+/// How much better the pieces of a text may fit than the whole of it.
+const PIECES_FIT_BETTER: f32 = 0.12;
+/// What is not there fits less than this.
+const BY_CHANCE: f32 = 0.7;
+/// A sign drawn with fewer pixels than this (a dot, a comma, a hyphen) is so little that a speck
+/// of whatever is behind the name looks like one.
+const SIGN_INK: usize = 6;
 
 /// How sure it is that a word is the whole name of someone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -74,14 +81,97 @@ impl Piece {
     }
 }
 
-/// Every word floating in the picture that could be a name.
-pub fn read(brightness: &Plane, font: &Font) -> Vec<Reading> {
+/// Every word floating in the picture that could be a name. `views` show the same picture in
+/// different ways: each text is taken from the one where it reads best.
+pub fn read(views: &[&Plane], font: &Font) -> Vec<Reading> {
+    let mut found: Vec<(Reading, usize)> = Vec::new();
+    for (view, plane) in views.iter().enumerate() {
+        found.extend(words_in(plane, font).into_iter().map(|r| (r, view)));
+    }
+    let mut kept = choose(found, font);
+    // What was read in a smaller copy of the picture is placed again on the picture itself, which
+    // is where everything else is measured.
+    for (r, view) in &mut kept {
+        if let Some(bitmap) = font.render(&r.text) {
+            let fine = adjust(views[*view], &bitmap, r.place);
+            r.place = Hit { similarity: fine.similarity.max(r.place.similarity), ..fine };
+        }
+    }
+    join_pieces(views, font, &mut kept);
+    kept.retain_mut(|(r, view)| {
+        let plane = views[*view];
+        // The box takes light away from every colour alike.
+        let in_box = views.iter().any(|v| framed(v, &r.place));
+        let drawn = font.render(&r.text);
+        let floats = drawn.is_some_and(|bitmap| floats(plane, font, &bitmap, &r.place, in_box));
+        let certainty = floats.then(|| certainty(views, *view, font, r, in_box)).flatten();
+        certainty.inspect(|c| r.certainty = *c).is_some()
+    });
+    kept.into_iter().map(|(r, _)| r).collect()
+}
+
+/// Of everything read at each place, at several sizes and in several views, what says the most.
+fn choose(mut found: Vec<(Reading, usize)>, font: &Font) -> Vec<(Reading, usize)> {
+    found.sort_by(|a, b| b.0.place.similarity.total_cmp(&a.0.place.similarity).then(a.1.cmp(&b.1)));
+    let mut kept: Vec<(Reading, usize)> = Vec::new();
+    for (r, view) in found {
+        let overlaps = |o: &(Reading, usize)| {
+            let (a, b) = (&r.place, &o.0.place);
+            (a.y - b.y).abs() < 4.0 * a.scale.max(b.scale)
+                && a.x < b.x + b.width * b.scale
+                && b.x < a.x + a.width * a.scale
+        };
+        let over: Vec<usize> = kept.iter().enumerate().filter(|(_, o)| overlaps(o)).map(|(i, _)| i).collect();
+        let pieces = || over.iter().map(|i| &kept[*i].0.place);
+        let (best, weight) = pieces().fold((0.0f32, 0.0f32), |(b, w), p| (b.max(p.similarity), w + p.weight()));
+        let seen_before = |(o, seen_in): &(Reading, usize)| {
+            o.text == r.text && view < *seen_in && (o.place.x - r.place.x).abs() < r.place.scale
+        };
+        match over[..] {
+            [] => kept.push((r, view)),
+            // The same text, also seen in an earlier view: everything else is measured there.
+            [i] if seen_before(&kept[i]) => {
+                let similarity = kept[i].0.place.similarity;
+                kept[i] = (Reading { place: Hit { similarity, ..r.place }, ..r }, view);
+            }
+            // The same place read at two sizes or in two views: the one that says more stays.
+            [i] if better(&r.place, &kept[i].0.place) => kept[i] = (r, view),
+            // Something in front of a text, or behind it, leaves pieces that fit better than the
+            // whole: they have to say less than it does all together, or to be several pieces of
+            // it.
+            _ if pieces().all(|p| r.place.takes_in(p))
+                && r.place.similarity > best - PIECES_FIT_BETTER
+                && (r.place.weight() > weight
+                    || over.len() > 1 && over.iter().all(|i| is_piece(&kept[*i].0, &r, font))) =>
+            {
+                over.iter().rev().for_each(|i| drop(kept.remove(*i)));
+                kept.push((r, view));
+            }
+            _ => {}
+        }
+    }
+    kept
+}
+
+/// Whether nearly every letter of a reading is the one a longer reading has at the same place.
+fn is_piece(piece: &Reading, whole: &Reading, font: &Font) -> bool {
+    let starts = |r: &Reading| -> Vec<(f32, u8)> {
+        let start = |i: usize| r.place.x + font.advance(&r.text[..i]).unwrap_or(0) as f32 * r.place.scale;
+        r.text.bytes().enumerate().map(|(i, letter)| (start(i), letter)).collect()
+    };
+    let (letters, others) = (starts(piece), starts(whole));
+    let same = |(x, letter): &(f32, u8)| others.iter().any(|(at, o)| o == letter && (at - x).abs() < whole.place.scale);
+    letters.iter().filter(|l| same(l)).count() >= letters.len() - letters.len() / 4
+}
+
+/// Every word in one view of the picture, at any size.
+fn words_in(view: &Plane, font: &Font) -> Vec<Reading> {
     let mut found: Vec<Reading> = Vec::new();
-    let reductions = if brightness.height > USUAL_HEIGHT { 3 } else { 2 };
-    let halves = std::iter::successors(Some(brightness.half()), |p| Some(p.half()));
+    let reductions = if view.height > USUAL_HEIGHT { 3 } else { 2 };
+    let halves = std::iter::successors(Some(view.half()), |p| Some(p.half()));
     let halves: Vec<Plane> = halves.take(reductions).collect();
     for (smallest, largest, reduction) in BANDS.into_iter().filter(|b| b.2 <= reductions) {
-        let plane = if reduction == 0 { brightness } else { &halves[reduction - 1] };
+        let plane = if reduction == 0 { view } else { &halves[reduction - 1] };
         if plane.width < 64 || plane.height < 64 {
             continue;
         }
@@ -95,47 +185,16 @@ pub fn read(brightness: &Plane, font: &Font) -> Vec<Reading> {
             }
         }
     }
-    found.sort_by(|a, b| b.place.similarity.total_cmp(&a.place.similarity));
-    let mut kept: Vec<Reading> = Vec::new();
-    for r in found {
-        let overlaps = |o: &Reading| {
-            let (a, b) = (&r.place, &o.place);
-            (a.y - b.y).abs() < 4.0 * a.scale.max(b.scale)
-                && a.x < b.x + b.width * b.scale
-                && b.x < a.x + a.width * a.scale
-        };
-        let mut over = kept.iter().enumerate().filter(|(_, o)| overlaps(o)).map(|(i, _)| i);
-        match (over.next(), over.next()) {
-            (None, _) => kept.push(r),
-            // The same place read at two sizes: the one that says more stays.
-            (Some(i), None) if better(&r.place, &kept[i].place) => kept[i] = r,
-            _ => {}
-        }
-    }
-    // What was read in a smaller copy of the picture is placed again on the picture itself, which
-    // is where everything else is measured.
-    for r in &mut kept {
-        if let Some(bitmap) = font.render(&r.text) {
-            let fine = adjust(brightness, &bitmap, r.place);
-            r.place = Hit { similarity: fine.similarity.max(r.place.similarity), ..fine };
-        }
-    }
-    join_pieces(brightness, font, &mut kept);
-    kept.retain_mut(|r| {
-        let floats = font.render(&r.text).is_some_and(|bitmap| floats(brightness, font, &bitmap, &r.place));
-        let certainty = floats.then(|| certainty(brightness, font, r)).flatten();
-        certainty.inspect(|c| r.certainty = *c).is_some()
-    });
-    kept
+    found
 }
 
 /// Something in front of a name can leave it read in two pieces, one right after the other.
-fn join_pieces(plane: &Plane, font: &Font, readings: &mut Vec<Reading>) {
+fn join_pieces(views: &[&Plane], font: &Font, readings: &mut Vec<(Reading, usize)>) {
     let mut i = 0;
     while i < readings.len() {
-        let a = &readings[i];
+        let (a, plane) = (&readings[i].0, views[readings[i].1]);
         let right = a.place.x + (a.place.width + 1.0) * a.place.scale;
-        let follows = |b: &Reading| {
+        let follows = |(b, _): &(Reading, usize)| {
             let s = a.place.scale;
             (b.place.scale / s - 1.0).abs() < 0.08
                 && (b.place.y - a.place.y).abs() < s
@@ -143,15 +202,15 @@ fn join_pieces(plane: &Plane, font: &Font, readings: &mut Vec<Reading>) {
                 && a.text.len() + b.text.len() <= MAX_LETTERS
         };
         let joined = readings.iter().position(follows).and_then(|j| {
-            let text = format!("{}{}", a.text, readings[j].text);
+            let text = format!("{}{}", a.text, readings[j].0.text);
             let bitmap = font.render(&text)?;
             let place = adjust(plane, &bitmap, Hit { width: bitmap.width as f32, ..a.place });
             (place.similarity >= THRESHOLD * 0.9).then_some((j, text, place))
         });
         match joined {
             Some((j, text, place)) => {
-                readings[i].text = text;
-                readings[i].place = place;
+                readings[i].0.text = text;
+                readings[i].0.place = place;
                 readings.remove(j);
                 i = 0;
             }
@@ -214,43 +273,85 @@ fn box_ends(plane: &Plane, place: &Hit, at_end: bool) -> bool {
     seen.into_iter().flatten().fold(0.0, f32::max) >= 0.25
 }
 
+/// Which part of an area next to a text is as light as its letters. The columns count from the
+/// end of the text and the rows from its top, in pixels of the font. `None` out of the picture.
+fn inked(
+    plane: &Plane,
+    r: &Reading,
+    levels: (f32, f32),
+    at_end: bool,
+    columns: (f32, f32),
+    rows: (f32, f32),
+) -> Option<f32> {
+    let (light, dark) = levels;
+    let (mut ink, mut seen) = (0, 0);
+    for i in 0..((columns.1 - columns.0) * 2.0) as usize {
+        let away = columns.0 + 0.25 + i as f32 / 2.0;
+        let column = if at_end { r.place.width + away } else { -away };
+        for j in 0..((rows.1 - rows.0) * 2.0) as usize {
+            let y = r.place.y + (rows.0 + 0.25 + j as f32 / 2.0) * r.place.scale;
+            let Some(v) = pixel(plane, r.place.x + column * r.place.scale, y) else { continue };
+            seen += 1;
+            ink += ((v - dark) / (light - dark) > 0.5) as usize;
+        }
+    }
+    (seen >= 4).then(|| ink as f32 / seen as f32)
+}
+
 /// Whether there is nothing but the box next to the text, for as long as a space.
 fn blank_beside(plane: &Plane, font: &Font, r: &Reading, at_end: bool) -> bool {
-    let Some((light, dark)) = font.render(&r.text).and_then(|b| levels(plane, &b, &r.place)) else { return false };
-    let inked = |from: f32, to: f32| {
-        let (mut ink, mut seen) = (0, 0);
-        for i in 0..((to - from) * 2.0) as usize {
-            let away = from + 0.25 + i as f32 / 2.0;
-            let column = if at_end { r.place.width + away } else { -away };
-            for row in 0..HEIGHT * 2 {
-                let y = r.place.y + (row as f32 / 2.0 + 0.25) * r.place.scale;
-                let Some(v) = pixel(plane, r.place.x + column * r.place.scale, y) else { continue };
-                seen += 1;
-                ink += ((v - dark) / (light - dark) > 0.5) as usize;
-            }
-        }
-        if seen < 4 { 1.0 } else { ink as f32 / seen as f32 }
-    };
-    inked(0.0, 1.0) <= 0.06 && inked(0.0, 4.0) <= 0.07
+    let Some(levels) = font.render(&r.text).and_then(|b| levels(plane, &b, &r.place)) else { return false };
+    let ink = |from: f32, to: f32| inked(plane, r, levels, at_end, (from, to), (0.0, HEIGHT as f32)).unwrap_or(1.0);
+    // Not from the very edge of the text: small letters are not placed to the pixel.
+    ink(0.5, 1.5) <= 0.06 && ink(0.5, 4.0) <= 0.07
+}
+
+/// Whether something is written after a space next to the text, whatever it says: as light as its
+/// letters and on its line, with the box dark right above and below.
+fn written_beside(plane: &Plane, font: &Font, r: &Reading, at_end: bool) -> bool {
+    let Some(levels) = font.render(&r.text).and_then(|b| levels(plane, &b, &r.place)) else { return false };
+    let ink = |rows: (f32, f32)| inked(plane, r, levels, at_end, (4.5, 11.0), rows).unwrap_or(0.0);
+    ink((0.0, HEIGHT as f32)) > 0.12 && ink((-1.0, 0.0)).max(ink((HEIGHT as f32, HEIGHT as f32 + 1.0))) < 0.05
 }
 
 /// `None` if it is not a name: a rank in brackets or a piece of a longer text.
-fn certainty(plane: &Plane, font: &Font, r: &Reading) -> Option<Certainty> {
-    let next_to = |at_end: bool, gap: isize| neighbour(plane, font, &r.text, &r.place, at_end, gap);
-    if next_to(true, 0).is_some_and(|c| "])}>+:.,/%-*'!?".contains(c))
-        || next_to(false, 0).is_some_and(|c| "[({<+:.,/%-*'".contains(c))
-    {
+fn certainty(views: &[&Plane], view: usize, font: &Font, r: &Reading, framed: bool) -> Option<Certainty> {
+    let plane = views[view];
+    let next_to = |at_end: bool, gap: isize| neighbour(plane, font, &r.text, &r.place, at_end, gap, 0);
+    // A rank or a clan in brackets beside a name is not another word of a line.
+    let bracket_beside = |at_end: bool| {
+        let brackets = if at_end { "[(<{" } else { "])>}" };
+        next_to(at_end, 4).is_some_and(|c| brackets.contains(c))
+    };
+    // The words of a line may be of several colours, and not every view shows them all.
+    let word_beside = |at_end: bool| {
+        let letter = |v: &&Plane| neighbour(v, font, &r.text, &r.place, at_end, 4, 0);
+        views.iter().filter_map(letter).any(|c| c.is_ascii_alphanumeric())
+    };
+    // Whether the text goes on at that side with one of those signs.
+    let goes_on = |at_end: bool, signs: &str| {
+        let Some(sign) = next_to(at_end, 0).filter(|c| signs.contains(*c)) else { return false };
+        let Some(drawn) = font.render(sign.encode_utf8(&mut [0; 4])) else { return false };
+        // Too small a sign only counts after the text, and if the text really goes on after it,
+        // right away or after a space: before it there may be a rank, which says nothing.
+        let beyond = drawn.width as isize + 1;
+        let follows = |gap: isize| neighbour(plane, font, &r.text, &r.place, at_end, gap, SIGN_INK).is_some();
+        drawn.pixels.iter().filter(|p| **p).count() >= SIGN_INK || at_end && (follows(beyond) || follows(beyond + 4))
+    };
+    if goes_on(true, "])}>+:.,/%-*'!?") || goes_on(false, "[({<+:.,/%-*'") {
         return None;
     }
-    if !framed(plane, &r.place) {
-        return Some(Certainty::Unframed);
+    if !framed {
+        // What the game writes on the screen has no box either.
+        return (!r.place.of_the_interface()).then_some(Certainty::Unframed);
     }
     let side = |at_end: bool| {
         if box_ends(plane, &r.place, at_end) {
             Certainty::Alone
         } else if !blank_beside(plane, font, r, at_end) {
             Certainty::Cut
-        } else if next_to(at_end, 4).is_some_and(|c| c.is_ascii_alphanumeric()) {
+        // Something written that cannot be read, small or bold as it is, may be a word as well.
+        } else if word_beside(at_end) || !bracket_beside(at_end) && written_beside(plane, font, r, at_end) {
             Certainty::InLine
         } else {
             Certainty::Alone
@@ -400,6 +501,21 @@ fn guesses(row: &[Piece], smallest: f32, largest: f32) -> Vec<Hit> {
     guesses
 }
 
+impl Hit {
+    /// How much it says: how long it is and how much better it fits than what is not there.
+    fn weight(&self) -> f32 {
+        self.width * (self.similarity - BY_CHANCE)
+    }
+
+    /// Whether another one, shorter, is within it.
+    fn takes_in(&self, part: &Hit) -> bool {
+        let slack = self.scale.max(part.scale);
+        let (start, end) = (self.x, self.x + self.width * self.scale);
+        let (part_start, part_end) = (part.x, part.x + part.width * part.scale);
+        start <= part_start + slack && end >= part_end - slack && (end - start) - (part_end - part_start) >= 2.0 * slack
+    }
+}
+
 /// Whether a reading is worth more than another one of the same place: it fits better, or nearly
 /// as well and it takes in all of the other one and more.
 fn better(a: &Hit, than: &Hit) -> bool {
@@ -523,7 +639,7 @@ fn settle(plane: &Plane, font: &Font, mut place: Hit) -> Option<(String, Hit)> {
 fn extend(plane: &Plane, font: &Font, mut text: String, mut place: Hit) -> (String, Hit) {
     for at_end in [true, false] {
         while text.len() <= MAX_LETTERS {
-            let Some(next) = neighbour(plane, font, &text, &place, at_end, 0) else { break };
+            let Some(next) = neighbour(plane, font, &text, &place, at_end, 0, 0) else { break };
             if !is_name(next) {
                 break;
             }
@@ -560,7 +676,16 @@ fn levels(plane: &Plane, bitmap: &Bitmap, place: &Hit) -> Option<(f32, f32)> {
 }
 
 /// The character after or before that text, with `gap` font pixels in between, if there is one.
-fn neighbour(plane: &Plane, font: &Font, text: &str, place: &Hit, at_end: bool, gap: isize) -> Option<char> {
+/// Characters drawn with fewer than `least_ink` pixels are not looked for.
+fn neighbour(
+    plane: &Plane,
+    font: &Font,
+    text: &str,
+    place: &Hit,
+    at_end: bool,
+    gap: isize,
+    least_ink: usize,
+) -> Option<char> {
     /// Most a character can differ from what is seen, per font pixel.
     const TOLERANCE: f32 = 0.10;
     let bitmap = font.render(text)?;
@@ -585,7 +710,7 @@ fn neighbour(plane: &Plane, font: &Font, text: &str, place: &Hit, at_end: bool, 
             }
         }
         // An underscore is so little ink that leaving it out would hardly be noticed.
-        if inked == 0.0 || missing / inked > 0.2 {
+        if inked == 0.0 || inked < least_ink as f32 || missing / inked > 0.2 {
             continue;
         }
         // Of two that fit the same, the wider one explains more.
@@ -684,17 +809,19 @@ impl Grid {
     fn new(plane: &Plane, font: &Font, place: &Hit) -> Option<Grid> {
         const ROWS: usize = HEIGHT + 1;
         let columns = ((place.width + 4.0) * FINE as f32).ceil() as usize;
-        // The pixels in the middle of each font pixel, down and across.
+        // The pixels in the middle of each font pixel, down and across. A name may go past the
+        // edge of the picture: what is out of it is not seen.
         let down = |y: usize| middle(place.y + y as f32 * place.scale, place.scale, plane.height);
-        let rows: Vec<_> = (0..ROWS).map(down).collect::<Option<_>>()?;
+        let rows: Vec<_> = (0..ROWS).map(down).collect();
         let left = |k: usize| place.x + (k as f32 / FINE as f32 - 1.0) * place.scale;
         let across = |k: usize| middle(left(k), place.scale, plane.width);
-        let spans: Vec<_> = (0..columns).map(across).collect::<Option<_>>()?;
-        let (left, right) = (spans[0].start, spans[columns - 1].end);
+        let spans: Vec<_> = (0..columns).map(across).collect();
+        let (left, right) = (spans.iter().flatten().next()?.start, spans.iter().flatten().next_back()?.end);
         // Row by row of the font: the sum of every stretch comes from the running sums.
-        let mut values = vec![0.0f32; columns * ROWS];
+        let mut values = vec![f32::NAN; columns * ROWS];
         let mut running = vec![0u32; right - left + 1];
         for (y, row) in rows.iter().enumerate() {
+            let Some(row) = row else { continue };
             running.fill(0);
             for line in row.clone() {
                 let pixels = &plane.data[line * plane.width..][left..right];
@@ -706,18 +833,24 @@ impl Grid {
                 *sum = total;
             }
             for (k, span) in spans.iter().enumerate() {
+                let Some(span) = span else { continue };
                 let sum = running[span.end - left] - running[span.start - left];
                 values[k * ROWS + y] = sum as f32 / (span.len() * row.len()) as f32;
             }
         }
-        let mut sorted = values.clone();
+        let mut sorted: Vec<f32> = values.iter().copied().filter(|v| !v.is_nan()).collect();
+        if sorted.len() < ROWS * FINE * 4 {
+            return None;
+        }
         let (dark, light) = (sorted.len() * 3 / 10, sorted.len() * 93 / 100);
         let dark = *sorted.select_nth_unstable_by(dark, f32::total_cmp).1;
         let light = *sorted.select_nth_unstable_by(light, f32::total_cmp).1;
         if light - dark < MIN_INK as f32 {
             return None;
         }
-        values.iter_mut().for_each(|v| *v = ((*v - dark) / (light - dark)).clamp(-0.5, 1.3));
+        // Out of the picture there is nothing: no letter is read there.
+        let level = |v: f32| if v.is_nan() { 0.0 } else { ((v - dark) / (light - dark)).clamp(-0.5, 1.3) };
+        values.iter_mut().for_each(|v| *v = level(*v));
 
         let drawings = font.drawings();
         let mut grid = Grid { columns, blank: Vec::with_capacity(columns), costs: vec![0.0; columns * drawings.len()] };
@@ -794,20 +927,32 @@ mod tests {
 
     /// A scene with some texture, like any wall.
     fn scene() -> Plane {
-        let (width, height) = (960, 540);
+        scene_of(960, 540)
+    }
+
+    fn scene_of(width: usize, height: usize) -> Plane {
         let shade = |i: usize| 120 + ((i % width / 48 * 7 + i / width / 48 * 13) % 5) as u8 * 8;
         Plane { width, height, data: (0..width * height).map(shade).collect() }
     }
 
     /// Writes a text at three pixels per font pixel, in the dark box the game draws behind names.
-    fn write(plane: &mut Plane, font: &Font, text: &str, (x0, y0): (usize, usize), with_box: bool) {
-        const SCALE: isize = 3;
+    fn write(plane: &mut Plane, font: &Font, text: &str, at: (usize, usize), with_box: bool) {
+        write_sized(plane, font, text, at, 3.0, with_box);
+    }
+
+    /// Writes a text at so many pixels per font pixel, as far as it fits in the picture.
+    fn write_sized(plane: &mut Plane, font: &Font, text: &str, (x0, y0): (usize, usize), scale: f32, with_box: bool) {
         let bitmap = font.render(text).unwrap();
         let (w, h) = (bitmap.width as isize, HEIGHT as isize);
-        for y in -SCALE..(h + 1) * SCALE {
-            for x in -SCALE..(w + 1) * SCALE {
-                let v = &mut plane.data[(y0 as isize + y) as usize * 960 + (x0 as isize + x) as usize];
-                let (column, row) = (x.div_euclid(SCALE), y.div_euclid(SCALE));
+        let pixels = |font_pixels: isize| (font_pixels as f32 * scale) as isize;
+        for y in pixels(-1)..pixels(h + 1) {
+            for x in pixels(-1)..pixels(w + 1) {
+                let (px, py) = (x0 as isize + x, y0 as isize + y);
+                if !(0..plane.width as isize).contains(&px) || !(0..plane.height as isize).contains(&py) {
+                    continue;
+                }
+                let v = &mut plane.data[py as usize * plane.width + px as usize];
+                let (column, row) = ((x as f32 / scale).floor() as isize, (y as f32 / scale).floor() as isize);
                 let inside = (0..w).contains(&column) && (0..h).contains(&row);
                 if inside && bitmap.pixels[(row * w + column) as usize] {
                     *v = 235;
@@ -819,7 +964,7 @@ mod tests {
     }
 
     fn names(plane: &Plane, font: &Font) -> Vec<(String, Certainty)> {
-        let mut list: Vec<_> = read(plane, font).into_iter().map(|r| (r.text, r.certainty)).collect();
+        let mut list: Vec<_> = read(&[plane], font).into_iter().map(|r| (r.text, r.certainty)).collect();
         list.sort();
         list
     }
@@ -888,9 +1033,76 @@ mod tests {
         for y in 60..160 {
             plane.data[y * 960 + edge..][..200].fill(90);
         }
-        write(&mut plane, &font, "Bruno", (430, 300), false);
+        write_sized(&mut plane, &font, "Bruno", (430, 300), 3.5, false);
         let list = names(&plane, &font);
         assert_eq!(list[0], ("Bruno".into(), Certainty::Unframed));
         assert!(list[1].0.starts_with("Christ") && list[1].1 == Certainty::Cut, "{list:?}");
+    }
+
+    #[test]
+    fn what_the_interface_writes_is_not_a_name() {
+        // Without a box and with letters of a whole number of pixels, as everything on the screen.
+        let font = made_up();
+        let mut plane = scene();
+        write(&mut plane, &font, "Bruno", (430, 300), false);
+        assert!(names(&plane, &font).is_empty());
+    }
+
+    #[test]
+    fn white_letters_are_read_where_they_stand_out() {
+        let font = made_up();
+        // Over something of a strong colour the brightest channel hardly changes under the
+        // letters, and the darkest one shows them.
+        let brightest = Plane { width: 960, height: 540, data: vec![230; 960 * 540] };
+        let mut darkest = scene();
+        write(&mut darkest, &font, "Anna_77", (600, 100), true);
+        assert!(read(&[&brightest], &font).is_empty());
+        let both: Vec<_> = read(&[&brightest, &darkest], &font).into_iter().map(|r| (r.text, r.certainty)).collect();
+        assert_eq!(both, [("Anna_77".into(), Certainty::Alone)]);
+    }
+
+    #[test]
+    fn a_name_at_the_edge_of_the_picture_is_read() {
+        let font = made_up();
+        let mut plane = scene();
+        write(&mut plane, &font, "Bruno", (0, 300), true);
+        assert_eq!(names(&plane, &font), [("Bruno".into(), Certainty::Cut)], "it may go on out of the picture");
+    }
+
+    #[test]
+    fn names_one_above_another_are_not_a_list() {
+        // In a picture this large the interface may have letters as large as these.
+        let font = made_up();
+        let mut plane = scene_of(1920, 1080);
+        // Three players close together: each name in its box, as far apart as the lines of a text.
+        for (i, name) in ["Anna_77", "Bruno", "Carla_x"].into_iter().enumerate() {
+            write_sized(&mut plane, &font, name, (500, 100 + (31.5 * i as f32) as usize), 3.5, true);
+        }
+        let read: Vec<String> = names(&plane, &font).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(read, ["Anna_77", "Bruno", "Carla_x"]);
+    }
+
+    #[test]
+    fn the_whole_of_a_text_is_worth_more_than_its_pieces() {
+        // Letters of 5 font pixels, 6 from one to the next, at 3 pixels each.
+        let font = made_up();
+        let reading = |text: &str, letters_in: f32, similarity: f32| {
+            let width = text.len() as f32 * 6.0 - 1.0;
+            let place = Hit { similarity, x: 100.0 + 18.0 * letters_in, y: 50.0, scale: 3.0, width };
+            Reading { text: text.into(), place, certainty: Certainty::Unframed }
+        };
+        let chosen = |found: Vec<(Reading, usize)>| -> Vec<(String, usize)> {
+            choose(found, &font).into_iter().map(|(r, view)| (r.text, view)).collect()
+        };
+        let pieces = || vec![(reading("Chris", 0.0, 0.96), 0), (reading("opher", 6.0, 0.95), 0)];
+        let with = |whole: f32| pieces().into_iter().chain([(reading("Christopher", 0.0, whole), 0)]).collect();
+        assert_eq!(chosen(with(0.86)), [("Christopher".to_string(), 0)], "something covers a letter of it");
+        assert_eq!(chosen(with(0.80)).len(), 2, "not if it fits much worse than they do");
+        // Letters that are not there, added to a word that fits, say nothing.
+        let longer = vec![(reading("Anna", 0.0, 0.99), 0), (reading("Annaxy", 0.0, 0.88), 0)];
+        assert_eq!(chosen(longer), [("Anna".to_string(), 0)]);
+        // The same text in two views is kept from the first one, where the rest is measured.
+        let twice = vec![(reading("Anna", 0.0, 0.99), 1), (reading("Anna", 0.0, 0.97), 0)];
+        assert_eq!(chosen(twice), [("Anna".to_string(), 0)]);
     }
 }

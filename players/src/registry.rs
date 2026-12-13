@@ -20,12 +20,26 @@ const SESSION_GAP: Duration = Duration::from_secs(30 * 60);
 const CLEAR: f32 = 0.80;
 const CLEAR_IN_LOGS: f32 = 0.85;
 const CLEAR_WITHOUT_BOX: f32 = 0.82;
+/// Letters lower than this many pixels are so few pixels that another word may fit them as well:
+/// they have to fit this well and to be this many.
+const SMALL: f32 = 10.0;
+const CLEAR_IF_SMALL: f32 = 0.90;
+const SMALL_NAME: usize = 5;
 /// Read like this, a name is not mistaken for another one that looks alike.
 const UNMISTAKABLE: f32 = 0.95;
+/// The least a wrong letter takes away from how well its own place fits.
+const WRONG_LETTER: f32 = 0.25;
 /// A name read in as many screenshots is not a mistake.
 const ESTABLISHED: usize = 5;
 /// Someone in so many more screenshots than another name may be behind it even on another day.
 const FAR_MORE_FREQUENT: usize = 20;
+/// The least letters that tell who of those the game told about it is: with the box of a name
+/// around them and without it.
+const TELLING: usize = 4;
+const TELLING_WITHOUT_BOX: usize = 5;
+/// And of those any log tells about, on any day: a name nearly whole, or a piece this long.
+const WHOLE: usize = 6;
+const LONG_PIECE: usize = 7;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Player {
@@ -61,6 +75,8 @@ struct Resolver<'a> {
     by_session: HashMap<usize, BTreeSet<&'a str>>,
     /// Those that are probably part of a longer one: nothing is joined to them.
     pieces: HashSet<&'a str>,
+    /// The names in the logs that have each run of three letters.
+    with_letters: HashMap<&'a [u8], Vec<&'a str>>,
 }
 
 impl Registry {
@@ -82,7 +98,7 @@ impl Registry {
             // Each mark with how much was read of it: of two parts of one name, the longer stays.
             let mut found: Vec<(Mark, (usize, f32))> = Vec::new();
             for tag in &scan.names {
-                let Some(name) = resolver.resolve(tag, sessions[screenshot.as_str()]) else { continue };
+                let Some(name) = resolver.resolve(tag, screenshot, sessions[screenshot.as_str()]) else { continue };
                 if album.corrections.get(name).is_some_and(|c| c.not_in.contains(screenshot)) {
                     continue;
                 }
@@ -125,7 +141,18 @@ impl<'a> Resolver<'a> {
         sessions: &HashMap<&str, usize>,
         scans: impl Iterator<Item = (&'a String, &'a ScanRecord)>,
     ) -> Resolver<'a> {
-        let mut r = Resolver { known, traces: HashMap::new(), by_session: HashMap::new(), pieces: HashSet::new() };
+        let mut r = Resolver {
+            known,
+            traces: HashMap::new(),
+            by_session: HashMap::new(),
+            pieces: HashSet::new(),
+            with_letters: HashMap::new(),
+        };
+        for name in &known.players {
+            for letters in name.as_bytes().windows(3) {
+                r.with_letters.entry(letters).or_default().push(name);
+            }
+        }
         let scans: Vec<_> = scans.collect();
         for (screenshot, scan) in &scans {
             for tag in scan.names.iter().filter(|t| speaks_for_itself(t, known) && !is_hidden(album, &t.text)) {
@@ -153,29 +180,46 @@ impl<'a> Resolver<'a> {
     }
 
     /// The player whose name is that one, or `None` if it cannot be told.
-    fn resolve(&self, tag: &'a NameTag, session: usize) -> Option<&'a str> {
+    fn resolve(&self, tag: &'a NameTag, screenshot: &str, session: usize) -> Option<&'a str> {
         let (text, similarity) = (tag.text.as_str(), tag.similarity);
         let own = self.times(text);
         let itself = (own > 0).then_some(text);
-        // Without its box nothing proves that it is a name: it has to have been read somewhere
-        // else.
-        if tag.certainty == Certainty::Unframed && (own == 0 || similarity < CLEAR_WITHOUT_BOX) {
+        let unframed = tag.certainty == Certainty::Unframed;
+        if unframed && similarity < CLEAR_WITHOUT_BOX {
             return None;
         }
         if own >= ESTABLISHED || own > 0 && self.known.players.contains(text) {
             return itself;
         }
+        // In how many other screenshots it was read clearly like that, if it was in any.
+        let read = (own > 0).then(|| own - speaks_for_itself(tag, self.known) as usize);
+        let told = self.told_about(tag, read, screenshot);
+        // Without its box nothing proves that it is a name: it has to have been read somewhere
+        // else, or to be the name of someone the game told about right then.
+        if unframed && own == 0 {
+            return told.and_then(|(_, name)| name);
+        }
+        // Nobody fits who has more letters wrong than someone the game told about right then.
+        let fits = |name: &'a str| {
+            let wrong = self.confusion(tag, own, name)?;
+            told.is_none_or(|(fewest, _)| wrong <= fewest).then_some(wrong)
+        };
         let around = self.by_session.get(&session).into_iter().flatten().copied();
-        let nearby = around.filter_map(|name| Some((self.confusion(tag, own, name)?, Reverse(self.times(name)), name)));
+        let nearby = around.filter_map(|name| Some((fits(name)?, Reverse(self.times(name)), name)));
         if let Some((.., name)) = nearby.min() {
+            return Some(name);
+        }
+        if let Some((_, Some(name))) = told {
             return Some(name);
         }
         // On another day it has to be a long part of the name or someone who is always there, and
         // there must be no other like it.
         let elsewhere = self.traces.keys().filter_map(|name| {
             let times = self.times(name);
-            let wrong = self.confusion(tag, own, name)?;
-            (times >= own.max(1) * FAR_MORE_FREQUENT || wrong == 0 && text.len() >= 6).then_some((times, *name))
+            let wrong = fits(name)?;
+            // A piece that is cut is of something longer.
+            let long = text.len() >= if tag.certainty == Certainty::Cut { 5 } else { 6 };
+            (times >= own.max(1) * FAR_MORE_FREQUENT || wrong == 0 && long).then_some((times, *name))
         });
         let mut elsewhere: Vec<_> = elsewhere.collect();
         elsewhere.sort_unstable_by(|a, b| b.cmp(a));
@@ -183,8 +227,54 @@ impl<'a> Resolver<'a> {
             [(_, name)] => Some(name),
             [(times, name), (others, _), ..] if times >= others * ESTABLISHED => Some(name),
             // A cut name that was only read in full once was most likely cut that time too.
-            _ => itself.filter(|_| tag.certainty != Certainty::Cut || own >= 2),
+            _ => self.in_some_log(tag, read).or(itself.filter(|_| tag.certainty != Certainty::Cut || own >= 2)),
         }
+    }
+
+    /// Who of those the game told about while that screenshot was taken has what was read as all
+    /// or part of their name, and with how many letters wrong. Nobody if several are as like it.
+    fn told_about(
+        &self,
+        tag: &NameTag,
+        read: Option<usize>,
+        screenshot: &str,
+    ) -> Option<(usize, Option<&'a str>)> {
+        let text = tag.text.as_str();
+        let unframed = tag.certainty == Certainty::Unframed;
+        let least = if unframed { TELLING_WITHOUT_BOX } else { TELLING };
+        if text.len() < least || !text.bytes().any(|b| b.is_ascii_alphabetic()) {
+            return None;
+        }
+        let like = |name: &'a str| {
+            let wrong = wrong_letters(text, name)?;
+            let nearly_whole = text.len() + 2 > name.len();
+            let sure = wrong == 0 || may_be_misread(tag, read, wrong) && (nearly_whole || !unframed);
+            sure.then_some((wrong, name))
+        };
+        only_one(self.known.around(screenshot).into_iter().flatten().filter_map(|name| like(name)))
+    }
+
+    /// The only player in the logs whose name is that one but for some letter, or has that long
+    /// piece.
+    fn in_some_log(&self, tag: &NameTag, read: Option<usize>) -> Option<&'a str> {
+        let text = tag.text.as_str();
+        if text.len() < WHOLE {
+            return None;
+        }
+        // With so few letters wrong, some run of three is right.
+        let mut alike: Vec<&'a str> = Vec::new();
+        for letters in text.as_bytes().windows(3) {
+            alike.extend(self.with_letters.get(letters).into_iter().flatten());
+        }
+        alike.sort_unstable();
+        alike.dedup();
+        let like = |name: &'a str| {
+            let wrong = wrong_letters(text, name)?;
+            let nearly_whole = text.len() + 2 > name.len();
+            let sure = if wrong == 0 { nearly_whole || text.len() >= LONG_PIECE } else { nearly_whole };
+            (sure && (wrong == 0 || may_be_misread(tag, read, wrong))).then_some((wrong, name))
+        };
+        only_one(alike.into_iter().filter_map(like)).and_then(|(_, name)| name)
     }
 
     /// How many letters are wrong if what was read, in `own` screenshots, is really all or part of
@@ -194,20 +284,57 @@ impl<'a> Resolver<'a> {
         if text == name || self.pieces.contains(name) {
             return None;
         }
-        let wrong = mistakes(text, name);
+        let wrong = wrong_letters(text, name).filter(|wrong| misread(tag, *wrong))?;
         let is_piece = text.len() + 2 <= name.len();
-        let allowed = match text.len() {
-            0..=4 => 0,
-            5 => is_piece as usize,
-            6..=8 => 1,
-            _ => 2,
-        };
         let likelier = match wrong {
             0 if own <= 2 => times >= own,
             0 => times >= own * 3,
             _ => own == 0 || times > own && (is_piece || tag.similarity < UNMISTAKABLE),
         };
-        (wrong <= allowed && likelier).then_some(wrong)
+        likelier.then_some(wrong)
+    }
+}
+
+/// How many letters are wrong if what was read is all or part of that name. `None` if they are too
+/// many for it to be.
+fn wrong_letters(text: &str, name: &str) -> Option<usize> {
+    let wrong = mistakes(text, name);
+    let is_piece = text.len() + 2 <= name.len();
+    let allowed = match text.len() {
+        0..=4 => 0,
+        5 => is_piece as usize,
+        6..=8 => 1,
+        _ => 2,
+    };
+    (wrong <= allowed).then_some(wrong)
+}
+
+/// Whether a reading may have that many letters wrong and be a name that was never read. What was
+/// read clearly has one letter wrong at most, and was not read like that in `others` screenshots
+/// too unless it is small; a few letters have to fit well to be mistaken.
+fn may_be_misread(tag: &NameTag, read: Option<usize>, wrong: usize) -> bool {
+    let enough = match read {
+        None => tag.text.len() >= WHOLE || tag.similarity >= CLEAR_IN_LOGS,
+        Some(others) => wrong == 1 && (others == 0 || tag.area.height < SMALL),
+    };
+    enough && misread(tag, wrong)
+}
+
+/// Whether so many letters of a reading may be wrong: each one takes away from how well it fits,
+/// the more the fewer letters there are. Letters that small can fit and be wrong all the same.
+fn misread(tag: &NameTag, wrong: usize) -> bool {
+    let fits_too_well = tag.similarity > 1.0 - WRONG_LETTER * wrong as f32 / tag.text.len() as f32;
+    wrong == 0 || !fits_too_well || tag.area.height < SMALL
+}
+
+/// The fewest letters wrong among those names, and whose they are if nobody else has as few.
+fn only_one<'a>(names: impl Iterator<Item = (usize, &'a str)>) -> Option<(usize, Option<&'a str>)> {
+    let mut names: Vec<_> = names.collect();
+    names.sort_unstable();
+    match names[..] {
+        [] => None,
+        [(wrong, name)] => Some((wrong, Some(name))),
+        [(wrong, name), (next, _), ..] => Some((wrong, (wrong < next).then_some(name))),
     }
 }
 
@@ -216,6 +343,7 @@ fn speaks_for_itself(tag: &NameTag, known: &KnownPlayers) -> bool {
     let (text, similarity) = (tag.text.as_str(), tag.similarity);
     let has_letters = text.bytes().any(|b| b.is_ascii_alphabetic());
     let alone = match tag.certainty {
+        Certainty::Alone if tag.area.height < SMALL => similarity >= CLEAR_IF_SMALL && text.len() >= SMALL_NAME,
         Certainty::Alone => similarity >= CLEAR,
         // Next to other words it may as well be a sign.
         Certainty::InLine | Certainty::Cut | Certainty::Unframed => false,
@@ -455,6 +583,74 @@ mod tests {
         album.record("3", vec![tag("Anna", 0.0, 0.9)]);
         let shots = [("1", at(0)), ("2", at(9)), ("3", at(20))];
         assert_eq!(names(&build(&album, &shots)), [("Anna", 3)], "she was read in full somewhere else");
+    }
+
+    /// What the logs tell: about those players, while those screenshots were taken.
+    fn told(players: &[&str], screenshots: &[&str]) -> KnownPlayers {
+        let players: HashSet<String> = players.iter().map(|p| p.to_string()).collect();
+        let taken_in = screenshots.iter().map(|s| (s.to_string(), 0)).collect();
+        KnownPlayers { players: players.clone(), sessions: vec![players], taken_in, ..KnownPlayers::default() }
+    }
+
+    #[test]
+    fn a_piece_is_of_whoever_the_game_told_about_then() {
+        let piece = |text: &str, certainty, similarity| NameTag { certainty, ..tag(text, 0.0, similarity) };
+        let mut album = Album::default();
+        // Nobody ever read the whole name: only the logs know it.
+        album.record("1", vec![piece("opher", Certainty::Cut, 0.9)]);
+        album.record("2", vec![piece("opher", Certainty::Cut, 0.9)]);
+        album.record("3", vec![piece("opher", Certainty::Unframed, 0.9)]);
+        album.record("4", vec![piece("ophar", Certainty::Cut, 0.9)]);
+        album.record("5", vec![piece("ophar", Certainty::Cut, 0.97)]);
+        album.record("6", vec![piece("Chri", Certainty::Unframed, 0.9)]);
+        let shots = [("1", at(0)), ("2", at(9)), ("3", at(20)), ("4", at(30)), ("5", at(40)), ("6", at(50))];
+        let who = |known: &KnownPlayers| -> Vec<String> {
+            let r = Registry::build(&album, known, &shots, None);
+            r.players.iter().flat_map(|p| p.screenshots.iter().map(move |s| format!("{} in {s}", p.name))).collect()
+        };
+        let while_taking = |screenshots| told(&["Christopher", "Dora"], screenshots);
+        assert_eq!(who(&while_taking(&["1"])), ["Christopher in 1"], "the log of another day tells nothing");
+        assert_eq!(who(&while_taking(&["3", "6"])), ["Christopher in 3"], "without a box, five letters are needed");
+        assert_eq!(who(&while_taking(&["4", "5"])), ["Christopher in 4"], "what fits so well has no letter wrong");
+        let two_alike = told(&["Christopher", "Gopher_22"], &["1", "2"]);
+        assert!(who(&two_alike).is_empty(), "it could be either");
+    }
+
+    #[test]
+    fn a_name_in_the_logs_corrects_a_letter_read_wrong() {
+        let known = told(&["Christopher"], &[]);
+        let players = |album: &Album, shots: &[(&str, SystemTime)]| {
+            let r = Registry::build(album, &known, shots, None);
+            r.players.iter().map(|p| (p.name.clone(), p.screenshots.len())).collect::<Vec<_>>()
+        };
+        let mut album = Album::default();
+        album.record("1", vec![tag("Christophar", 0.0, 0.9)]);
+        assert_eq!(players(&album, &[("1", at(0))]), [("Christopher".to_string(), 1)]);
+        // A long piece of a name is enough on any day; a short one is not.
+        album.record("2", vec![NameTag { certainty: Certainty::Cut, ..tag("stopher", 0.0, 0.9) }]);
+        album.record("3", vec![NameTag { certainty: Certainty::Cut, ..tag("opher", 0.0, 0.9) }]);
+        let shots = [("1", at(0)), ("2", at(9 * HOUR)), ("3", at(18 * HOUR))];
+        assert_eq!(players(&album, &shots), [("Christopher".to_string(), 2)]);
+
+        // Read like that twice, or so well, it is another name.
+        let mut album = Album::default();
+        album.record("1", vec![tag("Christophar", 0.0, 0.9)]);
+        album.record("2", vec![tag("Christophar", 0.0, 0.9)]);
+        assert_eq!(players(&album, &[("1", at(0)), ("2", at(9 * HOUR))]), [("Christophar".to_string(), 2)]);
+        let mut album = Album::default();
+        album.record("1", vec![tag("Christophar", 0.0, 0.99)]);
+        assert_eq!(players(&album, &[("1", at(0))]), [("Christophar".to_string(), 1)]);
+    }
+
+    #[test]
+    fn small_letters_need_more_to_be_a_name() {
+        let small = |text: &str, similarity| {
+            let area = Area { height: 8.0, ..tag(text, 0.0, similarity).area };
+            NameTag { area, ..tag(text, 0.0, similarity) }
+        };
+        let mut album = Album::default();
+        album.record("1", vec![small("You", 0.95), small("Bruno", 0.85), small("Carla", 0.95)]);
+        assert_eq!(names(&build(&album, &[("1", at(0))])), [("Carla", 1)]);
     }
 
     #[test]

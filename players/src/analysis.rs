@@ -32,6 +32,7 @@ impl Analyzer {
     /// The names floating in the screenshot of that file, each with its place.
     pub fn look(&self, path: &Path) -> Vec<NameTag> {
         let (Some(font), Some(picture)) = (&self.font, Picture::open(path)) else { return Vec::new() };
-        reader::read(&picture.brightness(), font).into_iter().map(NameTag::from).collect()
+        let views = [&picture.brightness(), &picture.whiteness()];
+        reader::read(&views, font).into_iter().map(NameTag::from).collect()
     }
 }

@@ -67,8 +67,17 @@ once, with the most frequent ones first. The search box finds any of them by
 name, and the page of each one has all their screenshots.
 
 It reads the names with the game's own font, so it works with Minecraft's normal
-font and not with packs that change it. A name partly covered by something is
-joined to whoever was around at that time.
+font and not with packs that change it. Every screenshot is looked at twice, by
+its brightest colour and by its darkest one: white names stand out over grass,
+sky or anything of a strong colour in the second, coloured ones in the first.
+Where many players are together, their names one above another are told apart
+from the lines of a list by the box the game draws behind each.
+
+A name partly covered by something is joined to whoever was around at that
+time. The game's own logs help with that: whoever wrote, joined or left while
+you were playing is known by name, so a piece of their name, or their name with
+a letter read wrong, is still theirs. What the game writes on the screen itself
+(the chat, the scoreboard, a minimap) is not taken for a player.
 
 Each name is kept with the place where it was read and how large it is. In the
 viewer, a faint white box over every one of them shows what made the screenshot
@@ -84,10 +93,12 @@ player (a sign, a pet), and in the viewer, opened from a player, **… isn't
 here** takes that screenshot out of theirs. In the viewer, the names over the
 bottom edge are the players in that screenshot; click one to see all of theirs.
 
-Limits: a name that is always partly covered is not listed, because there is no
-telling who it is, and the game never draws your own name, so you are not in the
-list. Each screenshot is read once, in well under a tenth of a second on an
-ordinary computer; with many of them the first time still takes a moment. It
+Limits: a name that is always partly covered, of someone the logs never tell
+about, is not listed, because there is no telling who it is; names seen through
+a wall are too faint to read over some colours, and the game never draws your
+own name, so you are not in the list. Each screenshot is read once, in a
+fraction of a second on an ordinary computer; with many of them the first time
+still takes a minute or two. It
 runs in the background, with low priority and only while the window is open,
 and it carries on where it left off. No screenshot leaves your computer.
 

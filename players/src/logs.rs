@@ -22,6 +22,10 @@ pub struct KnownPlayers {
     pub players: HashSet<String>,
     /// The account in use when each screenshot was taken, by file name.
     pub taken_by: HashMap<String, String>,
+    /// Who each run of the game with screenshots told about, and the run each screenshot was
+    /// taken in, by file name.
+    pub sessions: Vec<HashSet<String>>,
+    pub taken_in: HashMap<String, usize>,
 }
 
 /// What a log tells.
@@ -46,17 +50,29 @@ impl KnownPlayers {
         });
         let mut accounts: HashMap<String, usize> = HashMap::new();
         let (mut players, mut taken_by) = (HashSet::new(), HashMap::new());
+        let (mut sessions, mut taken_in) = (Vec::new(), HashMap::new());
         for session in parsed {
-            players.extend(session.others);
+            players.extend(session.others.iter().cloned());
             if let Some(account) = session.account {
-                taken_by.extend(session.screenshots.into_iter().map(|s| (s, account.clone())));
+                taken_by.extend(session.screenshots.iter().map(|s| (s.clone(), account.clone())));
                 *accounts.entry(account).or_default() += 1;
+            }
+            if !session.screenshots.is_empty() {
+                taken_in.extend(session.screenshots.into_iter().map(|s| (s, sessions.len())));
+                sessions.push(session.others);
             }
         }
         let account = accounts.iter().max_by_key(|(name, times)| (**times, Reverse(*name))).map(|(n, _)| n.clone());
         players.extend(accounts.into_keys());
         players.retain(|n| Some(n) != account.as_ref());
-        KnownPlayers { account, players, taken_by }
+        sessions.iter_mut().for_each(|s| s.retain(|n| Some(n) != account.as_ref()));
+        KnownPlayers { account, players, taken_by, sessions, taken_in }
+    }
+
+    /// Who the game told about while it ran, the time a screenshot was taken: any of them may be
+    /// in it. `None` if no log tells of that screenshot.
+    pub fn around(&self, screenshot: &str) -> Option<&HashSet<String>> {
+        self.taken_in.get(screenshot).and_then(|session| self.sessions.get(*session))
     }
 }
 
@@ -214,7 +230,7 @@ mod tests {
         std::fs::write(logs.join("latest.log"), one).unwrap();
         std::fs::write(logs.join("1.log"), "Setting user: My_Self\n").unwrap();
         // A friend logged in once with their account on this computer.
-        let friends = "Setting user: Friend\n[CHAT] Captura guardada como 2026-12-09_14.32.05.png\n";
+        let friends = "Setting user: Friend\n[CHAT] <Dora> hi\n[CHAT] Captura guardada como 2026-12-09_14.32.05.png\n";
         std::fs::write(logs.join("2.log"), friends).unwrap();
         std::fs::write(logs.join("other.txt"), "[CHAT] <Nobody_1> x").unwrap();
         let file = File::create(logs.join("2026-12-01-1.log.gz")).unwrap();
@@ -232,8 +248,11 @@ mod tests {
 
         let k = KnownPlayers::read(&GameFiles { logs: vec![logs], assets: vec![assets], ..GameFiles::default() });
         assert_eq!(k.account.as_deref(), Some("My_Self"));
-        assert_eq!(k.players, HashSet::from(["Anna", "Bruno", "Carla", "Friend"].map(String::from)));
+        assert_eq!(k.players, HashSet::from(["Anna", "Bruno", "Carla", "Dora", "Friend"].map(String::from)));
         assert_eq!(k.taken_by, HashMap::from([("2026-12-09_14.32.05.png".to_string(), "Friend".to_string())]));
+        // Who was there when a screenshot was taken is whoever the same log tells about.
+        assert_eq!(k.around("2026-12-09_14.32.05.png"), Some(&HashSet::from(["Dora".to_string()])));
+        assert_eq!(k.around("2026-12-01_10.00.00.png"), None);
     }
 
     #[test]

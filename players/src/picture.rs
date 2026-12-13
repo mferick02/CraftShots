@@ -48,6 +48,15 @@ impl Picture {
     }
 }
 
+impl Picture {
+    /// How white each area is: the lowest channel of each pixel. Whatever has a strong colour is
+    /// dark here, and white letters stand out over it even when they are faint.
+    pub fn whiteness(&self) -> Plane {
+        let data = self.rgb.chunks_exact(3).map(|p| p[0].min(p[1]).min(p[2])).collect();
+        Plane { width: self.width, height: self.height, data }
+    }
+}
+
 /// An image with a single channel.
 pub struct Plane {
     pub width: usize,
