@@ -10,6 +10,7 @@
 mod analyzer;
 mod gallery;
 mod images;
+mod instances;
 mod pages;
 mod players;
 mod style;
@@ -26,7 +27,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use craftshots_core::{Environment, ImportPhase, Screenshot, UiImport, UiState};
+use craftshots_core::{Environment, ImportPhase, Provenance, Screenshot, UiImport, UiState};
 use eframe::egui;
 use egui::{
     Align, Align2, Color32, CornerRadius, Key, Layout, Modifiers, Rect, RichText, Role, Sense, Ui, WidgetInfo, vec2,
@@ -36,6 +37,7 @@ use crate::common::{lock, number, open_folder, screenshots, show_in_folder};
 use crate::protocol::{Message, Request, write_to};
 use gallery::Gallery;
 use images::{Images, State};
+use instances::Instances;
 use pages::Choice;
 use players::{Players, TabRequest};
 use style::{bold, dim, icon, icon_button};
@@ -52,6 +54,7 @@ const NOTE_SECONDS: f64 = 7.0;
 #[derive(Default)]
 struct Shared {
     state: Option<UiState>,
+    provenance: Option<Provenance>,
     notice: Option<String>,
     focus: bool,
     close: bool,
@@ -72,6 +75,10 @@ pub struct TestOptions {
     pub album: Option<String>,
     /// Player whose page is open at the start.
     pub player: Option<String>,
+    /// File that says which instance each screenshot came from.
+    pub provenance: Option<String>,
+    /// Instance whose screenshots the gallery shows at the start.
+    pub instance: Option<String>,
 }
 
 pub fn run(test: TestOptions) {
@@ -86,6 +93,8 @@ pub fn run(test: TestOptions) {
             }
         }
     }
+    let read = |file: &String| serde_json::from_str::<Provenance>(&std::fs::read_to_string(file).ok()?).ok();
+    lock(&shared).provenance = test.provenance.as_ref().and_then(read);
 
     let icon = egui::IconData {
         rgba: include_bytes!("../../icons/icon_128.rgba").to_vec(),
@@ -127,6 +136,7 @@ pub fn run(test: TestOptions) {
                 app.players.open(test.player);
             }
             app.open_at_start = test.viewer.and_then(|n| n.parse().ok());
+            app.instance_at_start = test.instance;
             // Hooks for the end-to-end tests; without those variables they do nothing.
             app.picture.file =
                 test.screenshot.or_else(|| std::env::var("CRAFTSHOTS_SCREENSHOT").ok()).map(PathBuf::from);
@@ -151,6 +161,7 @@ fn read_messages(shared: Arc<Mutex<Shared>>, ctx: egui::Context) {
             let Ok(line) = line else { break };
             match serde_json::from_str::<Message>(&line) {
                 Ok(Message::State(state)) => lock(&shared).state = Some(*state),
+                Ok(Message::Provenance(provenance)) => lock(&shared).provenance = Some(*provenance),
                 Ok(Message::Notice(text)) => lock(&shared).notice = Some(text),
                 Ok(Message::Focus) => lock(&shared).focus = true,
                 Err(_) => continue,
@@ -227,6 +238,8 @@ struct App {
     listing: bool,
     last_listing: Option<Instant>,
     gallery: Gallery,
+    /// Which instance each screenshot came from, and the one the gallery is showing.
+    instances: Instances,
     players: Players,
     viewer: Option<Viewer>,
     images: Images,
@@ -240,6 +253,7 @@ struct App {
     back_to: Option<PathBuf>,
 
     open_at_start: Option<usize>,
+    instance_at_start: Option<String>,
     picture: TestShot,
 }
 
@@ -283,6 +297,7 @@ impl App {
             listing: false,
             last_listing: None,
             gallery: Gallery::default(),
+            instances: Instances::default(),
             players,
             viewer: None,
             images: Images::new(ctx),
@@ -292,6 +307,7 @@ impl App {
             deleted: Vec::new(),
             back_to: None,
             open_at_start: None,
+            instance_at_start: None,
             picture: TestShot::default(),
         }
     }
@@ -299,12 +315,15 @@ impl App {
     // ───────────────────────── what arrives ─────────────────────────
 
     fn receive(&mut self, ctx: &egui::Context) {
-        let (state, notice, focus, close) = {
+        let (state, provenance, notice, focus, close) = {
             let mut c = lock(&self.shared);
-            (c.state.take(), c.notice.take(), std::mem::take(&mut c.focus), c.close)
+            (c.state.take(), c.provenance.take(), c.notice.take(), std::mem::take(&mut c.focus), c.close)
         };
         if let Some(state) = state {
             self.receive_state(state);
+        }
+        if let Some(provenance) = provenance {
+            self.receive_provenance(provenance);
         }
         if let Some(text) = notice {
             self.announce(ctx, text, true, false);
@@ -333,6 +352,8 @@ impl App {
         }
         if state.destination != self.state.destination {
             self.screenshots.clear();
+            self.instances.refresh(&self.screenshots);
+            self.gallery.go_to_top();
             self.has_listing = false;
             self.viewer = None;
             self.deleted.clear();
@@ -341,6 +362,23 @@ impl App {
         }
         self.list_all |= state.in_destination != self.state.in_destination;
         self.state = state;
+    }
+
+    fn receive_provenance(&mut self, provenance: Provenance) {
+        let ran_out = self.instances.set_provenance(provenance, &self.screenshots);
+        self.instances_changed(ran_out);
+    }
+
+    /// What the gallery shows may be different now. `ran_out` says that the instance it was showing
+    /// has nothing left: the viewer was going through those and has nowhere to go.
+    fn instances_changed(&mut self, ran_out: bool) {
+        if ran_out {
+            self.gallery.go_to_top();
+            if self.viewer.as_ref().is_some_and(|v| v.player.is_none()) {
+                self.viewer = None;
+            }
+        }
+        self.readjust_viewer();
     }
 
     fn list_if_due(&mut self, ctx: &egui::Context) {
@@ -369,18 +407,22 @@ impl App {
                 self.has_listing = true;
                 self.screenshots = list;
                 self.screenshots.retain(|c| !self.deleting.contains(&c.path));
+                let ran_out = self.instances.refresh(&self.screenshots);
                 self.players.set_screenshots(&self.screenshots);
                 if !cfg!(test) {
                     self.players.analysis.start();
                 }
                 self.players.refresh(&self.screenshots);
-                self.readjust_viewer();
+                self.instances_changed(ran_out);
                 if let Some(path) = self.back_to.take() {
                     let list = self.viewer_list().to_vec();
                     let index = list.iter().position(|c| c.path == path);
                     if let (Some(viewer), Some(i)) = (self.viewer.as_mut(), index) {
                         viewer.go_to(i, &list);
                     }
+                }
+                if let Some(name) = self.instance_at_start.take() {
+                    self.instances.choose(&name, &self.screenshots);
                 }
                 if let Some(i) = self.open_at_start.take() {
                     self.open_viewer(i);
@@ -458,8 +500,10 @@ impl App {
         }
     }
 
+    /// Opens in the viewer one of the screenshots the gallery is showing.
     fn open_viewer(&mut self, index: usize) {
-        self.viewer = self.screenshots.get(index).map(|c| Viewer::new(index, c, None));
+        let shown = self.instances.shown(&self.screenshots);
+        self.viewer = shown.get(index).map(|c| Viewer::new(index, c, None));
     }
 
     /// Opens in the viewer one of the screenshots of the player whose page is open.
@@ -468,11 +512,12 @@ impl App {
         self.viewer = self.players.screenshots.get(index).map(|c| Viewer::new(index, c, player));
     }
 
-    /// The screenshots the viewer goes through: all of them or those of one player.
+    /// The screenshots the viewer goes through: those the gallery is showing or those of one
+    /// player.
     fn viewer_list(&self) -> &[Screenshot] {
         match &self.viewer {
             Some(v) if v.player.is_some() => &self.players.screenshots,
-            _ => &self.screenshots,
+            _ => self.instances.shown(&self.screenshots),
         }
     }
 
@@ -484,7 +529,8 @@ impl App {
 
     fn readjust_viewer(&mut self) {
         let Some(mut viewer) = self.viewer.take() else { return };
-        let list = if viewer.player.is_some() { &self.players.screenshots } else { &self.screenshots };
+        let shown = self.instances.shown(&self.screenshots);
+        let list = if viewer.player.is_some() { &self.players.screenshots } else { shown };
         self.viewer = viewer.readjust(list).then_some(viewer);
     }
 
@@ -492,10 +538,11 @@ impl App {
     fn delete(&mut self, index: usize) {
         let Some(path) = self.viewer_list().get(index).map(|c| c.path.clone()) else { return };
         self.screenshots.retain(|c| c.path != path);
+        let ran_out = self.instances.refresh(&self.screenshots);
         self.players.screenshots.retain(|c| c.path != path);
         self.deleting.insert(path.clone());
         let _ = self.tasks.send(FileTask::Delete(path));
-        self.readjust_viewer();
+        self.instances_changed(ran_out);
     }
 
     /// Restores the last deleted screenshot.
@@ -565,12 +612,16 @@ impl App {
             Tab::Gallery if !self.has_listing => {}
             Tab::Gallery if self.screenshots.is_empty() => gallery::empty(ui, self.state.screenshots_found),
             Tab::Gallery => {
-                if let Some(i) = self.gallery.show(ui, &self.screenshots, &mut self.images) {
+                if self.instances.bar(ui, &self.screenshots) {
+                    self.gallery.go_to_top();
+                }
+                let shown = self.instances.shown(&self.screenshots);
+                if let Some(i) = self.gallery.show(ui, shown, &self.instances, &mut self.images) {
                     self.open_viewer(i);
                 }
             }
             Tab::Players => {
-                match self.players.show(ui, &self.screenshots, &mut self.images) {
+                match self.players.show(ui, &self.screenshots, &self.instances, &mut self.images) {
                     Some(TabRequest::View(i)) => self.open_player_viewer(i),
                     Some(TabRequest::Announce(text)) => self.announce(ui.ctx(), text, false, false),
                     None => {}
@@ -587,7 +638,8 @@ impl App {
             self.readjust_viewer();
         }
         let Some(viewer) = self.viewer.as_mut() else { return };
-        let list = if viewer.player.is_some() { &self.players.screenshots } else { &self.screenshots };
+        let of_instance = self.instances.shown(&self.screenshots);
+        let list = if viewer.player.is_some() { &self.players.screenshots } else { of_instance };
         let shown = list.get(viewer.index).map(|c| c.name.as_str()).unwrap_or_default();
         let (players, marks) = (self.players.present_in(shown), self.players.marks_in(shown));
         let order = viewer.show(ui, list, &players, marks, &mut self.images);

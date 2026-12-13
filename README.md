@@ -19,7 +19,9 @@ Click the icon to open the window. Right-click it to open the screenshots folder
 It opens maximized; F11 switches to fullscreen. It has five tabs:
 
 - **Gallery**: every screenshot in the library folder, by month and newest
-  first. One click opens the viewer.
+  first. One click opens the viewer. Pointing at one shows when it was taken
+  and the instance it came from; the **Instance** list above the grid leaves
+  only the screenshots of one of them (see below).
 - **Players**: everyone who appears in them, with a search box (see below).
 - **Instances**: the ones it found, grouped by launcher, with a switch to stop
   collecting from any of them.
@@ -40,6 +42,18 @@ In the viewer:
 | Show or hide the boxes over the names | the eye button |
 | Fullscreen | F11 |
 | Back to the gallery | Esc |
+
+### The instance of a screenshot
+
+CraftShots remembers where it collected every screenshot from, so it can tell
+the instance of each one: the one whose `screenshots` folder it was in. If that
+instance no longer exists, it goes by the name of its folder in the launcher
+(`…\instances\<name>\…`, `profiles` or `modpacks`), which is all that is left
+of it. Screenshots it did not collect itself (imported by hand, or put in the
+library folder by you) have no instance: nothing is shown for them, and the
+list has an **Unknown instance** entry to see only those. The list appears when
+the screenshots come from more than one place, and the viewer goes through the
+ones it leaves.
 
 Deleting sends the screenshot to the Windows recycle bin. It only removes the
 copy in the library folder: the original stays in its instance, unless you use

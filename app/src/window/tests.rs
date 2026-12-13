@@ -5,6 +5,7 @@ use std::sync::mpsc::channel;
 
 use egui::{Event, PointerButton, Pos2, RawInput, pos2};
 
+use craftshots_core::Instance;
 use craftshots_players::album::{Area, NameTag};
 use craftshots_players::reader::Certainty;
 
@@ -117,7 +118,7 @@ impl Bench {
     }
 
     fn in_viewer(&self) -> Option<&str> {
-        self.app.viewer.as_ref().map(|v| self.app.screenshots[v.index].name.as_str())
+        self.app.viewer.as_ref().map(|v| self.app.viewer_list()[v.index].name.as_str())
     }
 
     fn tasks(&self) -> Vec<FileTask> {
@@ -414,6 +415,65 @@ fn the_viewer_frames_the_names_that_were_read() {
     b.press("Bruno was read here");
     assert!(b.app.viewer.is_none() && b.app.tab == Tab::Players);
     assert_eq!(b.app.players.opened.as_deref(), Some("Bruno"));
+}
+
+/// Says that each of those screenshots came from the instance with that name.
+fn provenance(collected: &[(&str, &str)]) -> Provenance {
+    let mut provenance = Provenance::default();
+    for (screenshot, name) in collected {
+        let instance = Instance { name: name.to_string(), launcher: "Prism Launcher".into() };
+        let place = provenance.instances.iter().position(|i| *i == instance).unwrap_or_else(|| {
+            provenance.instances.push(instance);
+            provenance.instances.len() - 1
+        });
+        provenance.screenshots.insert(screenshot.to_string(), place);
+    }
+    provenance
+}
+
+#[test]
+fn the_gallery_shows_the_screenshots_of_one_instance() {
+    // The row to choose the instance pushes the grid down.
+    let first = FIRST + vec2(0.0, 46.0);
+    let mut b = Bench::new(&[A, B, C]);
+    b.app.receive_provenance(provenance(&[(A, "Farm"), (B, "Creative"), (C, "Farm")]));
+    let shown = |b: &Bench| -> Vec<String> { b.app.viewer_list().iter().map(|s| s.name.clone()).collect() };
+    assert_eq!(shown(&b), [C, B, A], "all of them until one is chosen");
+    assert_eq!(b.app.instances.of(&b.app.screenshots[1]).map(|i| i.name.as_str()), Some("Creative"));
+
+    b.press("Choose the instance");
+    b.press("Farm");
+    assert_eq!(shown(&b), [C, A]);
+    // The viewer goes through those and no other.
+    b.click(first);
+    assert_eq!(b.in_viewer(), Some(C));
+    b.pressed_key(Key::ArrowRight);
+    assert_eq!(b.in_viewer(), Some(A));
+    b.pressed_key(Key::ArrowRight);
+    assert_eq!(b.in_viewer(), Some(A), "the one of the other instance is not there");
+    // Deleting the last of an instance leaves nothing to show of it: back to all of them.
+    b.pressed_key(Key::Delete);
+    b.pressed_key(Key::Delete);
+    assert_eq!(b.in_viewer(), None);
+    assert_eq!(shown(&b), [B]);
+    assert_eq!(b.app.instances.choice, instances::Choice::All);
+}
+
+#[test]
+fn screenshots_of_no_known_instance_can_be_chosen_too() {
+    let mut b = Bench::new(&[A, B, C]);
+    b.frame(vec![]);
+    b.ctx.enable_accesskit();
+    b.frame(vec![]);
+    assert!(!b.nodes.iter().any(|(name, _)| name == "Choose the instance"), "nothing to choose from yet");
+
+    b.app.receive_provenance(provenance(&[(B, "Creative")]));
+    b.press("Choose the instance");
+    b.press("Unknown instance");
+    let shown: Vec<&str> = b.app.viewer_list().iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(shown, [C, A]);
+    b.press("Show all");
+    assert_eq!(b.app.viewer_list().len(), 3);
 }
 
 #[test]

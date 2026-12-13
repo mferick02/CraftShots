@@ -347,3 +347,33 @@ fn imports_hand_saved_screenshots_without_duplicates() {
     engine.step();
     assert_eq!(world.in_destination().len(), 4);
 }
+
+#[test]
+fn tells_which_instance_each_screenshot_came_from() {
+    let world = World::new();
+    world.prism("Fabric 26.2", &["a.png", "b.png"]);
+    let gone = world.prism("Old World", &["c.png"]);
+    // One the user put in the library folder: nobody collected it.
+    fs::create_dir_all(&world.destination).unwrap();
+    screenshot(&world.destination.join("mine.png"), 40);
+    {
+        let mut engine = world.engine();
+        engine.set_destination(&world.destination).unwrap();
+        assert!(run_until(&mut engine, Duration::from_secs(10), |m| m.state().in_destination == 4 && idle(m)));
+        let provenance = engine.provenance();
+        let from = |name: &str| provenance.of(name).map(|i| (i.name.as_str(), i.launcher.as_str()));
+        assert_eq!(from("a.png"), Some(("Fabric 26.2", "Prism Launcher")));
+        assert_eq!(from("c.png"), Some(("Old World", "Prism Launcher")));
+        assert_eq!(from("mine.png"), None);
+        assert_eq!(provenance.instances.len(), 2);
+        engine.save_all();
+    }
+
+    // The instance is deleted: its screenshots are still known by the name of its folder.
+    fs::remove_dir_all(gone.parent().unwrap().parent().unwrap()).unwrap();
+    let engine = world.engine();
+    let provenance = engine.provenance();
+    assert_eq!(provenance.of("b.png").map(|i| i.name.as_str()), Some("Fabric 26.2"));
+    let old = provenance.of("c.png").expect("the folder still says what it was");
+    assert!(old.name.eq_ignore_ascii_case("Old World") && old.launcher.is_empty(), "{old:?}");
+}

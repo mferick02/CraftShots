@@ -44,6 +44,8 @@ fn main() {
             viewer: value("--viewer"),
             album: value("--album"),
             player: value("--player"),
+            provenance: value("--provenance"),
+            instance: value("--instance"),
         });
     } else {
         background::run(has("--hidden"));

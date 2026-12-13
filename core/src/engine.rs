@@ -21,6 +21,7 @@ use crate::import::{ImportJob, ImportPhase, UiImport};
 use crate::ledger::Ledger;
 use crate::paths;
 use crate::processes::Detector;
+use crate::provenance::Provenance;
 use crate::sources::{self, Environment, Origin, Source};
 
 pub const CONFIG_FILE: &str = "settings.json";
@@ -501,6 +502,11 @@ impl Engine {
                 .collect(),
             import: self.import_job.as_ref().map(ImportJob::state),
         }
+    }
+
+    /// Which instance each screenshot in the library folder came from.
+    pub fn provenance(&self) -> Provenance {
+        Provenance::build(&self.ledger, self.sources.iter().map(|ef| &ef.source))
     }
 
     // ───────────────────────── folders ─────────────────────────

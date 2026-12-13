@@ -7,7 +7,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use craftshots_core::{Engine, Environment, ImportPhase, UiState};
+use craftshots_core::{Engine, Environment, ImportPhase, Provenance, UiState};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
@@ -64,7 +64,12 @@ fn engine_loop(engine: &SharedEngine, window: &WindowHost, summary: &Mutex<Strin
         if pending && last_sent.is_none_or(|t| t.elapsed() >= SEND_INTERVAL) {
             let state = full_state(engine);
             *lock(summary) = summary_text(&state);
+            // While many are being collected it would change with every one of them.
+            let settled = state.collecting.is_none();
             window.send(&Message::State(Box::new(state)));
+            if settled {
+                window.tell_provenance(engine, false);
+            }
             last_sent = Some(Instant::now());
             pending = false;
         }
@@ -147,6 +152,7 @@ fn apply(engine: &SharedEngine, window: &WindowHost, request: Request) {
         window.send(&Message::Notice(text));
     }
     window.send(&Message::State(Box::new(full_state(engine))));
+    window.tell_provenance(engine, false);
 }
 
 // ───────────────────────── the window (child process) ─────────────────────────
@@ -161,6 +167,8 @@ struct WindowProcess {
 #[derive(Default)]
 struct WindowHost {
     child: Mutex<Option<WindowProcess>>,
+    /// The last thing the window was told about where each screenshot came from.
+    told: Mutex<Option<Provenance>>,
 }
 
 impl WindowHost {
@@ -206,6 +214,21 @@ impl WindowHost {
             });
         }
         self.send(&Message::State(Box::new(full_state(engine))));
+        self.tell_provenance(engine, true);
+    }
+
+    /// Tells the window which instance each screenshot came from, if that changed since the last
+    /// time or the window is new (`again`).
+    fn tell_provenance(&self, engine: &SharedEngine, again: bool) {
+        if lock(&self.child).is_none() {
+            return;
+        }
+        let provenance = lock(engine).provenance();
+        let mut told = lock(&self.told);
+        if again || told.as_ref() != Some(&provenance) {
+            self.send(&Message::Provenance(Box::new(provenance.clone())));
+            *told = Some(provenance);
+        }
     }
 
     /// Sends a message to the window if it is open.

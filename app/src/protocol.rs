@@ -6,7 +6,7 @@
 
 use std::io::{self, Write};
 
-use craftshots_core::UiState;
+use craftshots_core::{Provenance, UiState};
 use serde::{Deserialize, Serialize};
 
 /// What the window asks the background process for.
@@ -36,6 +36,8 @@ pub enum Request {
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum Message {
     State(Box<UiState>),
+    /// Which instance each screenshot in the library folder came from.
+    Provenance(Box<Provenance>),
     /// Something the user should know (an invalid folder, for example).
     Notice(String),
     /// Bring the window to the front.
@@ -52,6 +54,8 @@ pub fn write_to<T: Serialize>(output: &mut impl Write, message: &T) -> io::Resul
 
 #[cfg(test)]
 mod tests {
+    use craftshots_core::Instance;
+
     use super::*;
 
     #[test]
@@ -71,8 +75,15 @@ mod tests {
             assert_eq!(bytes.iter().filter(|b| **b == b'\n').count(), 1);
             assert_eq!(serde_json::from_slice::<Request>(&bytes).unwrap(), request);
         }
-        let messages =
-            [Message::State(Box::default()), Message::Notice("It does not exist".into()), Message::Focus];
+        let mut provenance = Provenance::default();
+        provenance.instances.push(Instance { name: "Farm".into(), launcher: "Prism Launcher".into() });
+        provenance.screenshots.insert("2026-12-09_14.32.05.png".into(), 0);
+        let messages = [
+            Message::State(Box::default()),
+            Message::Provenance(Box::new(provenance)),
+            Message::Notice("It does not exist".into()),
+            Message::Focus,
+        ];
         for message in messages {
             let mut bytes = Vec::new();
             write_to(&mut bytes, &message).unwrap();

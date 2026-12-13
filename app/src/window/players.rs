@@ -20,6 +20,7 @@ use crate::common::{number, screenshots as count_text};
 use super::analyzer::{Analysis, Phase};
 use super::gallery::Gallery;
 use super::images::Images;
+use super::instances::Instances;
 use super::style::{self, MARGIN, bold, column, dim, icon};
 
 /// While screenshots are being looked at, the list changes at most this often.
@@ -132,11 +133,12 @@ impl Players {
         &mut self,
         ui: &mut Ui,
         all: &[Screenshot],
+        instances: &Instances,
         images: &mut Images,
     ) -> Option<TabRequest> {
         self.refresh(all);
         match self.opened.clone() {
-            Some(player) => self.page(ui, &player, images),
+            Some(player) => self.page(ui, &player, instances, images),
             None => {
                 self.list(ui, all.len());
                 None
@@ -306,6 +308,7 @@ impl Players {
         &mut self,
         ui: &mut Ui,
         player: &str,
+        instances: &Instances,
         images: &mut Images,
     ) -> Option<TabRequest> {
         if self.registry.player(player).is_none() && self.analysis.up_to_date() {
@@ -342,7 +345,7 @@ impl Players {
             ui.centered_and_justified(|ui| ui.label(dim(ui, text)));
             return None;
         }
-        self.gallery.show(ui, &self.screenshots, images).map(TabRequest::View)
+        self.gallery.show(ui, &self.screenshots, instances, images).map(TabRequest::View)
     }
 
 }

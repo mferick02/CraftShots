@@ -5,6 +5,7 @@ use std::ops::Range;
 use craftshots_core::Screenshot;
 use eframe::egui;
 use egui::epaint::RectShape;
+use egui::text::{LayoutJob, TextWrapping};
 use egui::{
     Align2, Color32, CornerRadius, CursorIcon, FontId, Rect, Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
     pos2, vec2,
@@ -12,6 +13,7 @@ use egui::{
 
 use crate::common::{number, screenshots as count_text};
 use super::images::{Images, State};
+use super::instances::Instances;
 use super::style::{self, MARGIN, icon};
 
 const MIN_WIDTH: f32 = 230.0;
@@ -23,6 +25,8 @@ const RADIUS: CornerRadius = CornerRadius::same(8);
 pub struct Gallery {
     /// Screenshot that must be in view: the last one the viewer showed.
     pub show: Option<usize>,
+    /// What it shows is something else: it starts again from the top.
+    top: bool,
     offset: f32,
 }
 
@@ -41,8 +45,19 @@ struct Row {
 }
 
 impl Gallery {
+    /// The next time it is drawn it starts from the top.
+    pub fn go_to_top(&mut self) {
+        self.top = true;
+    }
+
     /// Draws the grid. Returns the screenshot that was clicked.
-    pub fn show(&mut self, ui: &mut Ui, screenshots: &[Screenshot], images: &mut Images) -> Option<usize> {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        screenshots: &[Screenshot],
+        instances: &Instances,
+        images: &mut Images,
+    ) -> Option<usize> {
         let width = ui.available_width() - MARGIN * 2.0;
         let columns = (((width + GAP) / (MIN_WIDTH + GAP)) as usize).max(1);
         let side = ((width - GAP * (columns - 1) as f32) / columns as f32).floor();
@@ -50,6 +65,9 @@ impl Gallery {
         let (rows, total_height) = rows(screenshots, columns, size.y);
 
         let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        if std::mem::take(&mut self.top) {
+            area = area.vertical_scroll_offset(0.0);
+        }
         if let Some(i) = self.show.take() {
             let visible_height = ui.available_height();
             if let Some(y) = scroll_to(&rows, i, self.offset, visible_height) {
@@ -71,7 +89,8 @@ impl Gallery {
                         for (column, i) in range.clone().enumerate() {
                             let x = column as f32 * (size.x + GAP);
                             let rect = Rect::from_min_size(corner + vec2(x, 0.0), size);
-                            if picture(ui, rect, &screenshots[i], images) {
+                            let instance = instances.of(&screenshots[i]).map(|instance| instance.name.as_str());
+                            if picture(ui, rect, &screenshots[i], instance, images) {
                                 clicked_item = Some(i);
                             }
                         }
@@ -128,8 +147,9 @@ fn title(ui: &Ui, corner: egui::Pos2, height: f32, month: &str, total: usize) {
     );
 }
 
-/// A thumbnail. Returns whether it was clicked.
-fn picture(ui: &mut Ui, rect: Rect, screenshot: &Screenshot, images: &mut Images) -> bool {
+/// A thumbnail: under the pointer it says when it was taken and, if it is known, in which instance.
+/// Returns whether it was clicked.
+fn picture(ui: &mut Ui, rect: Rect, screenshot: &Screenshot, instance: Option<&str>, images: &mut Images) -> bool {
     let response = ui.interact(rect, ui.scope_id().with(&screenshot.path), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &screenshot.name));
     let background = ui.visuals().widgets.inactive.bg_fill;
@@ -152,13 +172,23 @@ fn picture(ui: &mut Ui, rect: Rect, screenshot: &Screenshot, images: &mut Images
         let foot = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 30.0), rect.max);
         let corners = CornerRadius { nw: 0, ne: 0, sw: RADIUS.sw, se: RADIUS.se };
         ui.painter().rect_filled(foot, corners, Color32::from_black_alpha(165));
-        ui.painter().text(
+        let date = ui.painter().text(
             foot.left_center() + vec2(10.0, 0.0),
             Align2::LEFT_CENTER,
             screenshot.short_date(),
             FontId::proportional(12.5),
             Color32::WHITE,
         );
+        // The instance goes on the other side, cut short if the two do not fit.
+        let room = foot.right() - 10.0 - (date.right() + 14.0);
+        if let Some(instance) = instance.filter(|_| room > 24.0) {
+            let color = Color32::from_white_alpha(200);
+            let mut text = LayoutJob::simple_singleline(instance.to_string(), FontId::proportional(12.5), color);
+            text.wrap = TextWrapping::truncate_at_width(room);
+            let written = ui.painter().layout_job(text);
+            let corner = pos2(foot.right() - 10.0 - written.size().x, foot.center().y - written.size().y / 2.0);
+            ui.painter().galley(corner, written, color);
+        }
         let border = Stroke::new(2.0, style::text_green(ui));
         ui.painter().rect_stroke(rect, RADIUS, border, StrokeKind::Inside);
     }

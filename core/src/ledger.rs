@@ -42,6 +42,11 @@ impl Ledger {
     pub fn key(file: &Path, meta: &Metadata) -> String {
         format!("{}|{}|{}", paths::key(file), meta.len(), seconds(meta))
     }
+
+    /// The path of the source file in one of those keys, as [`paths::key`] writes it.
+    pub fn path(key: &str) -> Option<&str> {
+        key.rsplitn(3, '|').nth(2)
+    }
 }
 
 /// Modification date in seconds since 1970 (0 if it cannot be read).
