@@ -44,6 +44,7 @@ impl Bench {
             configured: true,
             destination: tmp.path().display().to_string(),
             in_destination: names.len(),
+            find_players: true,
             ..UiState::default()
         });
         let (requests, copied, nodes) = (vec![], vec![], vec![]);
@@ -488,6 +489,35 @@ fn a_hidden_player_comes_back_from_the_end_of_the_list() {
     b.press("Shop");
     assert_eq!(b.app.players.opened, None, "it only goes back to the list");
     assert_eq!(b.visible(&["Anna", "Shop"]), ["Anna", "Shop"]);
+}
+
+#[test]
+fn players_are_only_looked_for_if_the_user_wants() {
+    let mut b = Bench::new(&[A, B]);
+    b.read_names(B, &["Anna"]);
+    b.app.tab = Tab::Players;
+    assert!(!b.visible(&["Players"]).is_empty() && !b.visible(&["Anna"]).is_empty());
+    let turn = |b: &mut Bench, on| {
+        let state = UiState { find_players: on, ..b.app.state.clone() };
+        b.app.receive_state(state);
+        b.frame(vec![]);
+    };
+
+    turn(&mut b, false);
+    assert!(b.app.tab == Tab::Gallery && b.visible(&["Players"]).is_empty(), "there is no tab for them");
+    b.app.list_all = true;
+    b.app.last_listing = None;
+    b.frame(vec![]);
+    b.serve_listing();
+    assert_eq!(b.players().analysis.unread(), 0, "the analysis is not even told about the screenshots");
+    b.app.open_viewer(0);
+    assert!(b.visible(&["Anna"]).is_empty());
+    b.pressed_key(Key::Escape);
+
+    turn(&mut b, true);
+    assert_eq!(b.players().analysis.unread(), 1, "only what was not read before");
+    b.app.tab = Tab::Players;
+    assert_eq!(b.visible(&["Anna"]), ["Anna"], "what was read is still there");
 }
 
 #[test]

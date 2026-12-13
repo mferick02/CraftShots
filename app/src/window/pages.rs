@@ -18,6 +18,7 @@ use super::style::{self, bold, card_box, column, dim};
 pub struct Choice {
     pub destination: String,
     pub autostart: bool,
+    pub find_players: bool,
 }
 
 /// First run: choose where to gather the screenshots.
@@ -59,6 +60,11 @@ pub fn welcome(ui: &mut Ui, state: &mut UiState, choice: &mut Choice, actions: &
                 style::row(ui, "Start with Windows", detail, |ui| {
                     style::toggle(ui, &mut choice.autostart, "Start with Windows");
                 });
+                style::separator(ui);
+                let detail = "Lists who is in your screenshots. It is extra work for your computer.";
+                style::row(ui, "Find players", detail, |ui| {
+                    style::toggle(ui, &mut choice.find_players, "Find players");
+                });
             });
             ui.add_space(6.0);
             let size = vec2(ui.available_width(), 44.0);
@@ -66,6 +72,7 @@ pub fn welcome(ui: &mut Ui, state: &mut UiState, choice: &mut Choice, actions: &
                 actions.push(Action::Request(Request::SetUp {
                     destination: choice.destination.trim().to_string(),
                     autostart: choice.autostart,
+                    find_players: choice.find_players,
                 }));
             }
 
@@ -315,6 +322,12 @@ pub fn settings(ui: &mut Ui, state: &mut UiState, actions: &mut Vec<Action>) {
                         &mut state.instance_suffix,
                         "Add the instance to the name",
                         "For example: 2026-12-09_14.32.05 (Fabric 26.2).png. Applies to new ones.",
+                    ),
+                    (
+                        "find_players",
+                        &mut state.find_players,
+                        "Find players",
+                        "Reads the names in your screenshots while the window is open. Extra work for your computer.",
                     ),
                 ];
                 for (n, (name, value, title, detail)) in options.into_iter().enumerate() {

@@ -95,7 +95,7 @@ $modrinth = "$Dir\Roaming\ModrinthApp\profiles\Farm"
 New-Screenshot "$modrinth\screenshots\2026-01-01_10.00.00.png" 200 -Old   # same name, another image
 New-Screenshot "$modrinth\screenshots\2026-02-01_10.00.00.png" 210 -Old
 
-$setup = @{ type = 'set_up'; destination = $destination; autostart = $false } | ConvertTo-Json -Compress
+$setup = @{ type = 'set_up'; destination = $destination; autostart = $false; find_players = $false } | ConvertTo-Json -Compress
 [IO.File]::WriteAllText("$Dir\requests.jsonl", $setup, (New-Object System.Text.UTF8Encoding($false)))
 $env:CRAFTSHOTS_SCREENSHOT = "$Dir\window.png"
 $env:CRAFTSHOTS_TEST_REQUESTS = "$Dir\requests.jsonl"

@@ -283,7 +283,7 @@ impl App {
             shared,
             state: UiState::default(),
             has_state: false,
-            choice: Choice { destination: String::new(), autostart: true },
+            choice: Choice { destination: String::new(), autostart: true, find_players: false },
             tab: Tab::Gallery,
             actions: Vec::new(),
             note: None,
@@ -358,6 +358,34 @@ impl App {
         }
         self.list_all |= state.in_destination != self.state.in_destination;
         self.state = state;
+        match (self.state.find_players, self.players.on) {
+            (true, false) => {
+                self.players.on = true;
+                self.look_for_players();
+            }
+            (false, true) => {
+                self.players.turn_off();
+                if self.viewer.as_ref().is_some_and(|v| v.player.is_some()) {
+                    self.viewer = None;
+                }
+            }
+            _ => {}
+        }
+        if !self.players.on && self.tab == Tab::Players {
+            self.tab = Tab::Gallery;
+        }
+    }
+
+    /// Puts the analysis to work on the screenshots, if the user wants it.
+    fn look_for_players(&mut self) {
+        if !self.players.on || !self.has_listing {
+            return;
+        }
+        self.players.set_screenshots(&self.screenshots);
+        if !cfg!(test) {
+            self.players.analysis.start();
+        }
+        self.players.refresh(&self.screenshots);
     }
 
     fn receive_provenance(&mut self, provenance: Provenance) {
@@ -404,11 +432,7 @@ impl App {
                 self.screenshots = list;
                 self.screenshots.retain(|c| !self.deleting.contains(&c.path));
                 let ran_out = self.instances.refresh(&self.screenshots);
-                self.players.set_screenshots(&self.screenshots);
-                if !cfg!(test) {
-                    self.players.analysis.start();
-                }
-                self.players.refresh(&self.screenshots);
+                self.look_for_players();
                 self.instances_changed(ran_out);
                 if let Some(path) = self.back_to.take() {
                     let list = self.viewer_list().to_vec();
@@ -684,6 +708,9 @@ impl App {
                 // Lets the other tabs know that there is something to answer.
                 let is_waiting = |t: &UiImport| matches!(t.phase, ImportPhase::Ready | ImportPhase::Finished);
                 for (tab, name) in Tab::ALL {
+                    if tab == Tab::Players && !self.players.on {
+                        continue;
+                    }
                     let active = self.tab == tab;
                     let badge = !active
                         && match tab {

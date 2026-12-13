@@ -18,13 +18,14 @@ Click the icon to open the window. Right-click it to open the screenshots folder
 
 ## The window
 
-It opens maximized; F11 switches to fullscreen. It has five tabs:
+It opens maximized; F11 switches to fullscreen. Its tabs are:
 
 - **Gallery**: every screenshot in the library folder, by month and newest
   first. One click opens the viewer. Pointing at one shows when it was taken
   and the instance it came from; the **Instance** list above the grid leaves
   only the screenshots of one of them (see below).
 - **Players**: everyone who appears in them, with a search box (see below).
+  Only if you turn on finding players.
 - **Instances**: the ones it found, grouped by launcher, with a switch to stop
   collecting from any of them.
 - **Import**: for screenshots you kept by hand in another folder.
@@ -62,6 +63,12 @@ copy in the library folder: the original stays in its instance, unless you use
 “Move instead of copy”, because then there is no other one.
 
 ## Players
+
+This part is optional and comes turned off, because it is extra work for the
+computer that gathering the screenshots does not need. Turn on **Find players**
+the first time you open the app or later in Settings, and the tab shows up.
+While it is off no screenshot is read. If you turn it off and on again, it
+carries on where it left off.
 
 Nobody has to be added: the app reads the names floating above the heads in all
 your screenshots and lists every player it finds, even those who show up only

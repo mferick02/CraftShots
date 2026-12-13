@@ -29,6 +29,9 @@ pub struct Config {
     pub move_files: bool,
     /// Add the name of the instance to the file name.
     pub instance_suffix: bool,
+    /// Read the names in the screenshots to list who is in them. Off unless the user asks for it:
+    /// it is work for the computer that gathering does not need. Only the window does it.
+    pub find_players: bool,
     pub extra_sources: Vec<SavedSource>,
     /// Ids of the folders the user turned off.
     pub disabled: Vec<String>,

@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
-    /// First setup: library folder and starting with Windows.
-    SetUp { destination: String, autostart: bool },
+    /// First setup: library folder, starting with Windows and looking for players.
+    SetUp { destination: String, autostart: bool, find_players: bool },
     Destination { destination: String },
     SetOption { name: String, value: bool },
     Source { id: String, active: bool },
@@ -61,7 +61,7 @@ mod tests {
     #[test]
     fn messages_round_trip() {
         let requests = [
-            Request::SetUp { destination: "C:\\Photos".into(), autostart: true },
+            Request::SetUp { destination: "C:\\Photos".into(), autostart: true, find_players: false },
             Request::Source { id: "c:\\x".into(), active: false },
             Request::SyncNow,
             Request::Recount,

@@ -257,6 +257,8 @@ fn moving_empties_the_instance_folder() {
     let mut engine = world.engine();
     assert!(engine.set_option("move_files", true));
     assert!(!engine.set_option("made_up", true));
+    assert!(!engine.state().find_players, "only if the user asks for it");
+    assert!(engine.set_option("find_players", true) && engine.state().find_players);
     engine.set_destination(&world.destination).unwrap();
     assert!(run_until(&mut engine, Duration::from_secs(10), |m| m.state().in_destination == 1 && idle(m)));
     assert!(!shots.join("a.png").exists());

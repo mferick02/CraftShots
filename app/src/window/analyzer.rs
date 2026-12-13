@@ -1,8 +1,8 @@
 //! The threads that look at the screenshots to find out who is in them.
 //!
-//! They only work while the window is open and with the lowest priority, to take nothing away from
-//! the game. What they find is saved every few seconds: when the window opens again they carry on
-//! where they left off.
+//! They only work if the user wants players to be found, while the window is open and with the
+//! lowest priority, to take nothing away from the game. What they find is saved every few seconds:
+//! when the window opens again they carry on where they left off.
 
 use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -72,10 +72,14 @@ pub struct Analysis {
 impl Analysis {
     /// `dir` is the folder where the album is kept.
     pub fn new(ctx: &egui::Context, env: Environment, dir: PathBuf) -> Analysis {
-        let album = Album::load(&dir.join(album::FILE));
-        let data = BoardData { album, version: 1, ..BoardData::default() };
-        let board = Arc::new(Board { data: Mutex::new(data), wake: Condvar::new(), dir });
-        Analysis { board, env, ctx: ctx.clone() }
+        Analysis { board: Board::open(dir), env, ctx: ctx.clone() }
+    }
+
+    /// Saves what was read and ends the threads, letting go of everything they had in memory. It
+    /// can be started again.
+    pub fn stop(&mut self) {
+        self.board.close();
+        self.board = Board::open(self.board.dir.clone());
     }
 
     pub fn version(&self) -> u64 {
@@ -138,14 +142,26 @@ impl Analysis {
 
 impl Drop for Analysis {
     fn drop(&mut self) {
-        let mut d = lock(&self.board.data);
-        d.close = true;
-        self.board.save(&mut d);
-        self.board.wake.notify_all();
+        self.board.close();
     }
 }
 
 impl Board {
+    /// With the album of that folder.
+    fn open(dir: PathBuf) -> Arc<Board> {
+        let album = Album::load(&dir.join(album::FILE));
+        let data = BoardData { album, version: 1, ..BoardData::default() };
+        Arc::new(Board { data: Mutex::new(data), wake: Condvar::new(), dir })
+    }
+
+    /// Tells the threads to finish. From here on nothing else is saved.
+    fn close(&self) {
+        let mut d = lock(&self.data);
+        d.close = true;
+        self.save(&mut d);
+        self.wake.notify_all();
+    }
+
     fn save(&self, d: &mut BoardData) {
         if d.unsaved {
             // If it fails (disk full, no permission) it is tried again with the next change.
@@ -245,7 +261,8 @@ fn run_workers(board: &Board, env: &Environment, ctx: &egui::Context) {
                     let names = catch_unwind(AssertUnwindSafe(|| analyzer.look(&path))).unwrap_or_default();
                     let mut d = lock(&board.data);
                     d.record(&screenshot, names);
-                    if d.saved_at.is_none_or(|t| t.elapsed() > SAVE_INTERVAL) {
+                    // Once closed, the album may already be in someone else's hands.
+                    if !d.close && d.saved_at.is_none_or(|t| t.elapsed() > SAVE_INTERVAL) {
                         board.save(&mut d);
                     }
                     let is_last = d.in_progress == 0;

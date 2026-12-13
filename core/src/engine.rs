@@ -89,6 +89,8 @@ pub struct UiState {
     pub collecting: Option<Progress>,
     pub move_files: bool,
     pub instance_suffix: bool,
+    /// Whether the window has to look for players in the screenshots.
+    pub find_players: bool,
     /// Filled in by the app: the core knows nothing about autostart.
     pub autostart: bool,
     pub error: Option<String>,
@@ -338,11 +340,12 @@ impl Engine {
         Ok(())
     }
 
-    /// Changes an option (`move_files` or `instance_suffix`). Returns whether it exists.
+    /// Changes an option (`move_files`, `instance_suffix` or `find_players`). Returns whether it exists.
     pub fn set_option(&mut self, name: &str, value: bool) -> bool {
         match name {
             "move_files" => self.config.move_files = value,
             "instance_suffix" => self.config.instance_suffix = value,
+            "find_players" => self.config.find_players = value,
             _ => return false,
         }
         self.save_config();
@@ -484,6 +487,7 @@ impl Engine {
                 .then_some(Progress { done: self.batch_done.min(self.batch_total), total: self.batch_total }),
             move_files: self.config.move_files,
             instance_suffix: self.config.instance_suffix,
+            find_players: self.config.find_players,
             autostart: false,
             error: self.error.clone(),
             sources: self

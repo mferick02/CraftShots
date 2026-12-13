@@ -106,8 +106,11 @@ fn apply(engine: &SharedEngine, window: &WindowHost, request: Request) {
     {
         let mut engine = lock(engine);
         match request {
-            Request::SetUp { destination, autostart } => match engine.set_destination(Path::new(&destination)) {
+            Request::SetUp { destination, autostart, find_players } => match engine
+                .set_destination(Path::new(&destination))
+            {
                 Ok(()) => {
+                    engine.set_option("find_players", find_players);
                     if let Err(e) = autostart::set(autostart) {
                         notice = Some(format!("Could not change the Windows startup setting: {e}"));
                     }

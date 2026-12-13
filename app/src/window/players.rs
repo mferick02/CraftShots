@@ -29,6 +29,8 @@ const CARD_HEIGHT: f32 = 92.0;
 const CARD_GAP: f32 = 12.0;
 
 pub struct Players {
+    /// Whether the user wants players to be found. If not, nothing here does any work.
+    pub on: bool,
     pub analysis: Analysis,
     registry: Registry,
     /// The version of the album `registry` comes from, and when it was worked out.
@@ -54,6 +56,7 @@ pub enum TabRequest {
 impl Players {
     pub fn new(ctx: &egui::Context, env: Environment, dir: PathBuf) -> Players {
         Players {
+            on: false,
             analysis: Analysis::new(ctx, env, dir),
             registry: Registry::default(),
             version: 0,
@@ -66,6 +69,15 @@ impl Players {
         }
     }
 
+    /// Stops looking for players. What was read stays in the album.
+    pub fn turn_off(&mut self) {
+        self.on = false;
+        self.analysis.stop();
+        self.registry = Registry::default();
+        self.search.clear();
+        self.open(None);
+    }
+
     /// The screenshots folder changed.
     pub fn set_screenshots(&mut self, screenshots: &[Screenshot]) {
         self.analysis.set_screenshots(screenshots);
@@ -74,6 +86,9 @@ impl Players {
 
     /// Works out again what is shown if something changed. Returns whether it did.
     pub fn refresh(&mut self, all: &[Screenshot]) -> bool {
+        if !self.on {
+            return false;
+        }
         let version = self.analysis.version();
         if version == self.version {
             return false;
