@@ -4,9 +4,11 @@ Gathers the screenshots of all your Minecraft instances in a single folder,
 without mods and without having to tell it where each instance is, and shows
 them to you in a gallery.
 
+It is for Windows. To get the program, build it as told in [Code](#code).
+
 ## How to use it
 
-1. Open `CraftShots.exe` (it is a single file; put it wherever you like).
+1. Open `craftshots.exe` (it is a single file; put it wherever you like).
 2. The first time it shows the instances it found and asks you which folder to
    gather the screenshots in. Press **Gather screenshots**.
 3. Done. An icon stays in the system tray (next to the clock) and every new
@@ -102,7 +104,8 @@ still takes a minute or two. It
 runs in the background, with low priority and only while the window is open,
 and it carries on where it left off. No screenshot leaves your computer.
 
-Recognizing players by their skin lives in the `skins` branch for now.
+An earlier version also recognized players by their skin. It was set aside, and
+its code is still in the history of the repository.
 
 ## How it finds the instances
 
@@ -157,14 +160,22 @@ time, the players you had hidden and the screenshots you had taken out.
 ## Code
 
 - `core/`: all the logic, without an interface (finding folders, watching, copying).
-- `players/`: recognizing names and skins in the screenshots. Uses nothing from Windows.
+- `players/`: recognizing names in the screenshots. Uses nothing from Windows.
 - `app/`: the program. A background process with the tray icon and, only while it
   is open, the window (egui, in `app/src/window/`) as a separate process.
 
+You need [Rust](https://rustup.rs) 1.95 or later. This leaves the program in
+`target\release\craftshots.exe`:
+
+```powershell
+cargo build --release -p craftshots
+```
+
+And these are the tests:
+
 ```powershell
 cargo test --workspace
-cargo build --release -p craftshots
-powershell -File tools\e2e-test.ps1 -Exe target\release\craftshots.exe
+powershell -ExecutionPolicy Bypass -File tools\e2e-test.ps1 -Exe target\release\craftshots.exe
 ```
 
 The last line is an end-to-end test with made-up launchers in a temporary
@@ -178,3 +189,14 @@ screenshots of that folder are missing from the library folder.
 
 It builds with Rust `windows-gnu` (no Visual Studio needed). Embedding the icon
 needs `windres` in the `PATH` (it comes with MinGW or Strawberry Perl).
+
+Bug reports and pull requests are welcome. Please leave the names of real
+players, and screenshots where they can be read, out of tests and reports.
+
+## License
+
+[MIT](LICENSE). The libraries it uses have their own licenses.
+
+CraftShots is not an official Minecraft product, and it is not approved by or
+associated with Mojang or Microsoft. The font and the rest of the game's files
+are not in this repository: they are read from the game installed on your computer.

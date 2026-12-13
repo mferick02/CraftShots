@@ -2,6 +2,7 @@
 name = "craftshots"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 description = "Gathers the screenshots of all your Minecraft instances in a single folder"
 build = "build.rs"
 

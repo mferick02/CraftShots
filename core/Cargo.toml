@@ -2,6 +2,7 @@
 name = "craftshots-core"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 description = "Finds Minecraft screenshots folders and gathers them in a single one"
 
 [dependencies]

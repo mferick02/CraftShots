@@ -2,6 +2,9 @@
 members = ["core", "players", "app"]
 resolver = "3"
 
+[workspace.package]
+license = "MIT"
+
 # Recognizing players is pure number crunching: without optimization the tests would take forever.
 [profile.dev.package.craftshots-players]
 opt-level = 3
